@@ -46,7 +46,7 @@ class AgentTest(unittest.TestCase):
 
 
   def test_registered_tools(self):
-    """检查父子 Agent 的工具清单及同步 Shell 的参数。"""
+    """检查工具注册、同步 Bash 参数和父 Agent 的提示词。"""
     model = ToolCallingModel(responses=[AIMessage(content="done")])
     with (
       patch("lota.tools.subagent.create_agent") as create_child,
@@ -73,8 +73,9 @@ class AgentTest(unittest.TestCase):
       *child_tools, "load_skill", "run_subagent",
       "schedule_cron", "list_crons", "cancel_cron",
     ])
-    for name in parent_tools:
-      self.assertIn(f"`{name}`", parent_call.kwargs["system_prompt"])
+    prompt = parent_call.kwargs["system_prompt"]
+    self.assertNotIn("可用工具：", prompt)
+    self.assertIn("定时计划目前只登记在内存中，不会自动执行。", prompt)
 
 
   def test_cron_methods_work_as_tools(self):
