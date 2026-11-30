@@ -23,7 +23,7 @@ def build_subagent_tool(model: BaseChatModel) -> Callable[[str], str]:
   Returns:
       可注册到父 Agent 的委派函数。
   """
-  child_agent = create_agent(
+  subagent = create_agent(
     model=model,
     system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
     tools=[bash, read_file, write_file, edit_file, glob],
@@ -46,7 +46,7 @@ def build_subagent_tool(model: BaseChatModel) -> Callable[[str], str]:
         子 Agent 的最终文本，或达到步数上限的提示。
     """
     try:
-      result = child_agent.invoke(
+      result = subagent.invoke(
         {"messages": [HumanMessage(content=prompt)]},
         config={"max_concurrency": 1, "recursion_limit": 22},
       )
