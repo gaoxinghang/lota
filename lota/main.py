@@ -14,6 +14,7 @@ from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.voice import speak
 
+PROMPT = "lota › "
 
 def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
   """创建一个保留对话历史的回合函数。
@@ -36,10 +37,23 @@ def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
   return run_turn
 
 
+def _speak_reply(reply: str) -> None:
+  """播报非空回复，失败或中断只打印提示。"""
+  if not reply.strip():
+    return
+  try:
+    with redirect_stdout(StringIO()):
+      speak(reply)
+  except KeyboardInterrupt:
+    print("[voice] 播报已停止")
+  except Exception as exc:
+    print(f"[voice] 播报失败：{exc}")
+
+
 def _run_cron_jobs(
   scheduler: CronScheduler, run_turn: Callable[[str], str], stop: Event,
 ) -> None:
-  """按本地时间检查计划，并依次执行本批到期任务。"""
+  """按本地时间检查计划，依次执行并播报本批到期任务。"""
   while not stop.wait(1):
     scheduler.poll_due_jobs(datetime.now())
     for job in scheduler.take_due_jobs():
@@ -51,6 +65,9 @@ def _run_cron_jobs(
         print(f"\n[cron {job.id}] 执行失败：{exc}\n", flush=True)
       else:
         print(f"\n[cron {job.id}] {reply}\n", flush=True)
+        _speak_reply(reply)
+      finally:
+        print(PROMPT, end="", flush=True)
 
 
 def main() -> None:
@@ -80,7 +97,7 @@ def main() -> None:
   try:
     while True:
       try:
-        query = input("lota › ").strip()
+        query = input(PROMPT).strip()
       except (EOFError, KeyboardInterrupt):
         break
 
@@ -91,14 +108,7 @@ def main() -> None:
 
       reply = run_turn(query)
       print(f"\n{reply}\n", flush=True)
-      if reply.strip():
-        try:
-          with redirect_stdout(StringIO()):
-            speak(reply)
-        except KeyboardInterrupt:
-          print("[voice] 播报已停止")
-        except Exception as exc:
-          print(f"[voice] 播报失败：{exc}")
+      _speak_reply(reply)
   finally:
     stop.set()
     worker.join(timeout=1)

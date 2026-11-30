@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage
 
-from lota.main import build_run_turn, main
+from lota.main import PROMPT, build_run_turn, main
 from lota.tools.cron import CronScheduler
 
 
@@ -62,7 +62,7 @@ class MainTest(unittest.TestCase):
 
 
   def test_cron_runs_while_cli_waits_for_input(self):
-    """假时钟到点后，定时回合共享历史且只显示文字。"""
+    """假时钟到点后，定时回合共享历史、播报并重画输入提示。"""
     scheduler = CronScheduler()
     scheduler.schedule_cron("0 9 * * *", "检查", recurring=False)
     due = datetime(2026, 6, 1, 9, 0)
@@ -100,8 +100,15 @@ class MainTest(unittest.TestCase):
 
     self.assertIs(build.call_args.kwargs["cron_scheduler"], scheduler)
     self.assertEqual(calls, [["first"], ["first", "reply: first", "检查"]])
-    speak.assert_called_once_with("reply: first")
+    self.assertEqual(
+      [call.args for call in speak.call_args_list],
+      [("reply: first",), ("reply: 检查",)],
+    )
     self.assertTrue(any(
       "reply: 检查" in str(call.args[0])
+      for call in output.call_args_list
+    ))
+    self.assertTrue(any(
+      call.args == (PROMPT,) and call.kwargs == {"end": "", "flush": True}
       for call in output.call_args_list
     ))
