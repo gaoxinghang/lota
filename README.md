@@ -100,7 +100,10 @@ Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下
 - `agent.invoke({"messages": history})`：运行一轮并返回完整消息历史。
 
 中文系统提示词由 `create_agent(system_prompt=...)` 配置，不存入对话历史。
-用户输入用 `HumanMessage`；每轮结束后用 Agent 返回的 `messages` 更新历史。
+父 Agent 的提示词包含小秘书“小蜜”的角色设定、回复风格、技能目录和使用规则，
+以及定时计划的限制，
+不重复列出工具。用户输入用 `HumanMessage`；每轮结束后用 Agent 返回的
+`messages` 更新历史。
 `max_concurrency=1` 保持同批工具按请求顺序执行，不并发审批或操作文件。
 未知工具、参数校验和文件操作错误以 `Error:` 结果回传，让模型调整调用。
 
@@ -121,9 +124,9 @@ Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下
 | `edit_file` | 精确替换第一处匹配文本，不存在则报错 |
 | `glob` | 按模式查找路径，支持 `**` 递归，最多返回 200 条 |
 
-`create_agent` 根据函数签名和文档字符串自动生成工具定义，不手写 JSON Schema。
-`lota/agent.py` 在 `build_agent()` 中注册父 Agent 的工具。
-新增工具时，在 `lota/tools/` 定义后加入注册列表；
+新增工具时，在 `lota/tools/` 定义普通函数或实例方法，再加入
+`lota/agent.py` 中 `create_agent` 的 `tools` 列表。框架用函数名作为工具名，
+根据签名和类型标注生成参数定义，用文档字符串提供说明，不需要手写 JSON Schema。
 有审批需求时，再到 `lota/middleware/permission.py` 添加规则。
 
 ## 权限管线（s03）
@@ -293,8 +296,11 @@ description: 审查代码改动并找出回归风险。
 使用标准库 `unittest`，不调用模型 API；文件操作只在临时目录中进行。
 Shell 执行和用户输入均使用模拟，覆盖硬拒绝、单次审批、越界文件访问、
 参数校验和工具结果配对，不执行真实危险命令。
-Agent 集成测试还覆盖同批工具顺序、跨轮历史、拒绝审批后继续执行，
-以及技能目录和按需加载。
+Agent 集成测试还覆盖同批工具顺序、跨轮历史、拒绝审批后继续执行、
+子 Agent 的工具范围和消息隔离、技能按需加载，以及定时计划的创建和查看。
+Cron 单元测试使用固定时间验证五字段匹配、同一分钟去重和取消，不依赖真实时钟。
+
+如果项目依赖有变动，先在虚拟环境里重跑 `python -m pip install -e .`。
 
 ```sh
 python -m unittest discover -s tests -v
