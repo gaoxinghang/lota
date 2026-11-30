@@ -4,7 +4,6 @@ import logging
 from pathlib import Path
 
 import yaml
-from langchain_core.tools import BaseTool, tool
 
 logger = logging.getLogger(__name__)
 
@@ -105,20 +104,3 @@ class SkillLoader:
       available = ", ".join(self._skills) or "none"
       raise ValueError(f"Unknown skill {name!r}. Available: {available}")
     return self._skills[name][1]
-
-
-def build_skill_tool(workdir: Path) -> tuple[BaseTool, str]:
-  """从工作区构建技能工具和对应的提示词片段。
-
-  Args:
-      workdir: Agent 的工作目录。
-
-  Returns:
-      load_skill 工具和提示词片段。
-  """
-  loader = SkillLoader(workdir)
-  prompt = (
-    f"\n\n可用技能：\n{loader.catalog()}\n"
-    "任务适用某项技能时，先用 `load_skill` 读取完整说明。"
-  )
-  return tool(loader.load_skill), prompt
