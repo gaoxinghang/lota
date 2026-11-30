@@ -11,8 +11,9 @@ from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
 from lota.middleware.permission import permission_middleware
 from lota.middleware.tool_logging import tool_logging
+from lota.tools.background import BackgroundManager
 from lota.tools.files import edit_file, glob, read_file, write_file
-from lota.tools.shell import bash, parent_bash
+from lota.tools.shell import bash, build_parent_bash
 from lota.tools.skills import build_skill_tool
 from lota.tools.subagent import build_subagent_tool
 from lota.tools.tasks import build_task_tools
@@ -37,7 +38,8 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
     checkpointer=False,
   )
 
-  parent_tools = [parent_bash, *file_tools]
+  background = BackgroundManager(workspace.WORKDIR)
+  parent_tools = [build_parent_bash(background), *file_tools]
   skill_tool, skill_prompt = build_skill_tool(workspace.WORKDIR)
   if skill_tool is not None:
     parent_tools.append(skill_tool)
