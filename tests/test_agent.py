@@ -8,6 +8,7 @@ from unittest.mock import patch
 from langchain_core.messages import (
   AIMessage, HumanMessage, SystemMessage, ToolMessage,
 )
+from langchain_core.tools import BaseTool
 
 from fake_model import ToolCallingModel
 from lota import workspace
@@ -51,7 +52,10 @@ class AgentTest(unittest.TestCase):
       build_agent(model)
     child_call, parent_call = create_agent.call_args_list
     child_tools = [item.name for item in child_call.kwargs["tools"]]
-    parent_tools = [item.name for item in parent_call.kwargs["tools"]]
+    parent_tools = [
+      item.name if isinstance(item, BaseTool) else item.__name__
+      for item in parent_call.kwargs["tools"]
+    ]
     self.assertEqual(
       child_tools, ["bash", "read_file", "write_file", "edit_file", "glob"],
     )
@@ -61,9 +65,36 @@ class AgentTest(unittest.TestCase):
     )
     self.assertIs(child_bash, parent_bash)
     self.assertEqual(set(parent_bash.args), {"command"})
-    self.assertEqual(parent_tools, [*child_tools, "load_skill", "run_subagent"])
+    self.assertEqual(parent_tools, [
+      *child_tools, "load_skill", "run_subagent",
+      "schedule_cron", "list_crons", "cancel_cron",
+    ])
     for name in parent_tools:
       self.assertIn(f"`{name}`", parent_call.kwargs["system_prompt"])
+
+
+  def test_cron_methods_work_as_tools(self):
+    """父 Agent 可直接调用同一个调度器的创建和查看方法。"""
+    request = AIMessage(content="", tool_calls=[
+      {
+        "name": "schedule_cron",
+        "args": {"cron": "0 9 * * *", "prompt": "run tests"},
+        "id": "schedule",
+      },
+      {"name": "list_crons", "args": {}, "id": "list"},
+    ])
+    model = ToolCallingModel(responses=[request, AIMessage(content="done")])
+    messages = self.run_agent(model, [])
+    scheduled, listed = [
+      message for message in messages if isinstance(message, ToolMessage)
+    ]
+
+    self.assertEqual(scheduled.status, "success")
+    self.assertTrue(scheduled.text.startswith("Scheduled cron_"))
+    job_id = scheduled.text.split()[1].removesuffix(":")
+    self.assertEqual(
+      listed.text, f"{job_id}: 0 9 * * * (recurring) -> run tests",
+    )
 
 
   def write_review_skill(self) -> str:

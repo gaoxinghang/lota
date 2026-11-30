@@ -1,4 +1,4 @@
-"""在内存中登记 Cron 计划，并在指定时间将任务入队。"""
+"""管理内存定时计划，并提供 Agent 工具。"""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,18 +35,18 @@ class CronScheduler:
     self._queue: dict[str, CronJob] = {}
 
 
-  def schedule_job(
+  def schedule_cron(
     self, cron: str, prompt: str, recurring: bool = True,
-  ) -> CronJob:
+  ) -> str:
     """校验并登记一条定时计划。
 
     Args:
-        cron: 按分钟、小时、日期、月份、星期排列的表达式。
+        cron: 五段式 Cron 表达式，日期和星期也必须同时匹配。
         prompt: 非空的任务提示词。
         recurring: 是否重复触发，默认重复。
 
     Returns:
-        已登记的定时计划。
+        新计划的编号和时间表达式。
 
     Raises:
         ValueError: Cron 表达式无效或提示词为空。
@@ -58,7 +58,41 @@ class CronScheduler:
 
     job = CronJob(f"cron_{uuid4().hex}", cron, prompt, recurring)
     self._jobs[job.id] = job
-    return job
+    return f"Scheduled {job.id}: {job.cron}"
+
+
+  def list_crons(self) -> str:
+    """列出当前定时计划的编号、表达式、触发模式和任务说明。
+
+    Returns:
+        每行一条计划；没有计划时返回 "No scheduled cron jobs."。
+    """
+    if not self._jobs:
+      return "No scheduled cron jobs."
+
+    return "\n".join(
+      f"{job.id}: {job.cron} ({'recurring' if job.recurring else 'once'})"
+      f" -> {job.prompt}"
+      for job in self._jobs.values()
+    )
+
+
+  def cancel_cron(self, job_id: str) -> str:
+    """取消指定计划，并从待交付队列移除它。
+
+    Args:
+        job_id: 登记时生成的计划编号。
+
+    Returns:
+        确认取消的计划编号。
+
+    Raises:
+        ValueError: 找不到该计划。
+    """
+    if self._jobs.pop(job_id, None) is None:
+      raise ValueError(f"Unknown cron job: {job_id}")
+    self._queue.pop(job_id, None)
+    return f"Cancelled {job_id}"
 
 
   def poll_due_jobs(self, moment: datetime) -> None:

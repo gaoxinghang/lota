@@ -11,6 +11,7 @@ from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
 from lota.middleware.permission import permission_middleware
 from lota.middleware.tool_logging import tool_logging
+from lota.tools.cron import CronScheduler
 from lota.tools.files import edit_file, glob, read_file, write_file
 from lota.tools.shell import bash
 from lota.tools.skills import build_skill_tool
@@ -37,6 +38,7 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
   )
 
   skill_tool, skill_prompt = build_skill_tool(workspace.WORKDIR)
+  cron_scheduler = CronScheduler()
 
   return create_agent(
     model=model,
@@ -51,7 +53,9 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       "- `write_file`：写入或覆盖文本文件。\n"
       "- `edit_file`：替换文件中第一处匹配的文本。\n"
       "- `glob`：按模式查找文件或目录。\n"
-      "- `run_subagent`：委派独立的子任务，只返回结论。"
+      "- `run_subagent`：委派独立的子任务，只返回结论。\n"
+      "- `schedule_cron`、`list_crons`、`cancel_cron`：管理定时计划。\n"
+      "定时计划目前只登记在内存中，不会自动执行。"
       + skill_prompt
     ),
     tools=[
@@ -62,6 +66,9 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       glob,
       skill_tool,
       build_subagent_tool(child_agent),
+      cron_scheduler.schedule_cron,
+      cron_scheduler.list_crons,
+      cron_scheduler.cancel_cron,
     ],
     middleware=[
       tool_logging,

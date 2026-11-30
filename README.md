@@ -12,7 +12,7 @@ s08 的四步压缩分别是大工具结果转存、历史裁剪、旧工具结�
 
 - `lota/model.py`：读取配置，通过 `init_chat_model` 创建模型。
 - `lota/tools/`：Shell（`shell.py`）、文件（`files.py`）、
-  子 Agent（`subagent.py`）和技能（`skills.py`）。
+  子 Agent（`subagent.py`）、技能（`skills.py`）和定时计划（`cron.py`）。
 - `lota/middleware/`：工具日志、权限审批和上下文压缩。
 - `lota/workspace.py`：工具与权限检查共用的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
@@ -261,6 +261,13 @@ description: 审查代码改动并找出回归风险。
 
 记忆的 `name` 只允许英文字母、数字和下划线（如 `Python_Style2`），
 文件名统一转为小写；`memory` 是保留名称。中文和标点可以写在简介或正文里。
+
+## 定时计划（s12）
+
+父 Agent 可以用 `schedule_cron`、`list_crons`、`cancel_cron` 登记、查看和取消
+定时计划。五段式 Cron 表达式必须五个字段全部匹配，例如 `0 9 1 * 1` 只在
+1 号恰好是周一时，于 09:00 匹配。计划目前只保存在内存中，CLI 不会自动触发，
+退出后也不会保留。
 
 ## 执行边界
 
