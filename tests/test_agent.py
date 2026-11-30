@@ -48,9 +48,14 @@ class AgentTest(unittest.TestCase):
   def test_registered_tools(self):
     """检查父子 Agent 的工具清单及同步 Shell 的参数。"""
     model = ToolCallingModel(responses=[AIMessage(content="done")])
-    with patch("lota.agent.create_agent") as create_agent:
+    with (
+      patch("lota.tools.subagent.create_agent") as create_child,
+      patch("lota.agent.create_agent") as create_parent,
+    ):
       build_agent(model)
-    child_call, parent_call = create_agent.call_args_list
+    create_child.assert_called_once()
+    create_parent.assert_called_once()
+    child_call, parent_call = create_child.call_args, create_parent.call_args
     child_tools = [item.name for item in child_call.kwargs["tools"]]
     parent_tools = [
       item.name if isinstance(item, BaseTool) else item.__name__

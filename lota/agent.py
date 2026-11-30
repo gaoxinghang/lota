@@ -27,16 +27,6 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
   Returns:
       带权限检查和按需技能加载的 Agent，使用 invoke 调用。
   """
-  child_agent = create_agent(
-    model=model,
-    system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
-    tools=[bash, read_file, write_file, edit_file, glob],
-    middleware=[
-      permission_middleware,
-    ],
-    checkpointer=False,
-  )
-
   skill_loader = SkillLoader(workspace.WORKDIR)
   cron_scheduler = CronScheduler()
 
@@ -66,7 +56,7 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       edit_file,
       glob,
       skill_loader.load_skill,
-      build_subagent_tool(child_agent),
+      build_subagent_tool(model),
       cron_scheduler.schedule_cron,
       cron_scheduler.list_crons,
       cron_scheduler.cancel_cron,
