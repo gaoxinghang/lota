@@ -1,10 +1,11 @@
 """使用真实 Agent 和预设模型回复验证分发，不请求外部 API。"""
 
 import unittest
+from datetime import datetime
 from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from langchain_core.messages import (
   AIMessage, HumanMessage, SystemMessage, ToolMessage,
@@ -13,8 +14,9 @@ from langchain_core.messages import (
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.main import main
+from lota.main import _run_cron_jobs, build_run_turn, main
 from lota.middleware.permission import permission_middleware
+from lota.tools.cron import CronScheduler
 
 
 class AgentTest(unittest.TestCase):
@@ -41,7 +43,7 @@ class AgentTest(unittest.TestCase):
     Returns:
         包含模型回复和工具结果的消息列表。
     """
-    result = build_agent(model).invoke({"messages": history})
+    result = build_agent(model, CronScheduler()).invoke({"messages": history})
     return result["messages"]
 
 
@@ -52,7 +54,7 @@ class AgentTest(unittest.TestCase):
       patch("lota.tools.subagent.create_agent") as create_child,
       patch("lota.agent.create_agent") as create_parent,
     ):
-      build_agent(model)
+      build_agent(model, CronScheduler())
     create_child.assert_called_once()
     create_parent.assert_called_once()
     child_call, parent_call = create_child.call_args, create_parent.call_args
@@ -75,7 +77,7 @@ class AgentTest(unittest.TestCase):
     ])
     prompt = parent_call.kwargs["system_prompt"]
     self.assertNotIn("可用工具：", prompt)
-    self.assertIn("定时计划目前只登记在内存中，不会自动执行。", prompt)
+    self.assertIn("到点会把定时计划的提示词当作用户消息执行。", prompt)
 
 
   def test_cron_methods_work_as_tools(self):
@@ -100,6 +102,26 @@ class AgentTest(unittest.TestCase):
     self.assertEqual(
       listed.text, f"{job_id}: 0 9 * * * (recurring) -> run tests",
     )
+
+
+  def test_scheduled_prompt_is_used_for_memory_extraction(self):
+    """到期提示词原样作为用户消息，也走平常的记忆提取。"""
+    scheduler = CronScheduler()
+    scheduler.schedule_cron("* * * * *", "检查文件", recurring=False)
+    scheduler.poll_due_jobs(datetime(2026, 6, 1, 9, 0))
+    model = ToolCallingModel(responses=[AIMessage(content="完成")])
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    stop.is_set.return_value = False
+    run_turn = build_run_turn(build_agent(model, cron_scheduler=scheduler))
+
+    _run_cron_jobs(scheduler, run_turn, stop)
+
+    query = model.calls[0][-1]
+    self.assertIsInstance(query, HumanMessage)
+    self.assertEqual(query.text, "检查文件")
+    extraction, = model.extraction_calls
+    self.assertIn('"user": "检查文件"', extraction[-1].text)
 
 
   def write_review_skill(self) -> str:

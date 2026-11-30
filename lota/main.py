@@ -2,13 +2,16 @@
 
 from collections.abc import Callable
 from contextlib import redirect_stdout
+from datetime import datetime
 from io import StringIO
+from threading import Event, Thread
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from lota.agent import build_agent
 from lota.model import build_model
+from lota.tools.cron import CronScheduler
 from lota.voice import speak
 
 
@@ -33,6 +36,23 @@ def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
   return run_turn
 
 
+def _run_cron_jobs(
+  scheduler: CronScheduler, run_turn: Callable[[str], str], stop: Event,
+) -> None:
+  """按本地时间检查计划，并依次执行本批到期任务。"""
+  while not stop.wait(1):
+    scheduler.poll_due_jobs(datetime.now())
+    for job in scheduler.take_due_jobs():
+      if stop.is_set():
+        return
+      try:
+        reply = run_turn(job.prompt)
+      except Exception as exc:
+        print(f"\n[cron {job.id}] 执行失败：{exc}\n", flush=True)
+      else:
+        print(f"\n[cron {job.id}] {reply}\n", flush=True)
+
+
 def main() -> None:
   """启动交互式 REPL，输入 q 或按 Ctrl-C 退出。"""
   try:
@@ -45,30 +65,43 @@ def main() -> None:
   except ImportError:
     pass
 
-  agent = build_agent(build_model())
+  scheduler = CronScheduler()
+  agent = build_agent(build_model(), cron_scheduler=scheduler)
   run_turn = build_run_turn(agent)
+  stop = Event()
+  worker = Thread(
+    target=_run_cron_jobs,
+    args=(scheduler, run_turn, stop),
+    daemon=True,
+  )
   print("lota · 你的 AI 助理 —— 输入 q 退出\n")
-  while True:
-    try:
-      query = input("lota › ").strip()
-    except (EOFError, KeyboardInterrupt):
-      break
+  worker.start()
 
-    if query.lower() in {"q", "exit"}:
-      break
-    if not query:
-      continue
-
-    reply = run_turn(query)
-    print(f"\n{reply}\n", flush=True)
-    if reply.strip():
+  try:
+    while True:
       try:
-        with redirect_stdout(StringIO()):
-          speak(reply)
-      except KeyboardInterrupt:
-        print("[voice] 播报已停止")
-      except Exception as exc:
-        print(f"[voice] 播报失败：{exc}")
+        query = input("lota › ").strip()
+      except (EOFError, KeyboardInterrupt):
+        break
+
+      if query.lower() in {"q", "exit"}:
+        break
+      if not query:
+        continue
+
+      reply = run_turn(query)
+      print(f"\n{reply}\n", flush=True)
+      if reply.strip():
+        try:
+          with redirect_stdout(StringIO()):
+            speak(reply)
+        except KeyboardInterrupt:
+          print("[voice] 播报已停止")
+        except Exception as exc:
+          print(f"[voice] 播报失败：{exc}")
+  finally:
+    stop.set()
+    worker.join(timeout=1)
 
 
 if __name__ == "__main__":

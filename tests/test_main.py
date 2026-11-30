@@ -1,12 +1,14 @@
 """离线验证 CLI 回合的线程和交互行为。"""
 
 import unittest
-from threading import get_ident
+from datetime import datetime
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage
 
 from lota.main import build_run_turn, main
+from lota.tools.cron import CronScheduler
 
 
 class MainTest(unittest.TestCase):
@@ -57,3 +59,49 @@ class MainTest(unittest.TestCase):
 
     output.assert_any_call("[voice] 播报已停止")
     self.assertEqual(terminal_input.call_count, 2)
+
+
+  def test_cron_runs_while_cli_waits_for_input(self):
+    """假时钟到点后，定时回合共享历史且只显示文字。"""
+    scheduler = CronScheduler()
+    scheduler.schedule_cron("0 9 * * *", "检查", recurring=False)
+    due = datetime(2026, 6, 1, 9, 0)
+    cron_done = Event()
+    calls = []
+
+    def invoke(state):
+      """记录每轮历史，并通知终端定时回合已启动。"""
+      messages = state["messages"]
+      calls.append([item.text for item in messages])
+      if messages[-1].text == "检查":
+        cron_done.set()
+      reply = AIMessage(content=f"reply: {messages[-1].text}")
+      return {"messages": [*messages, reply]}
+
+    def read_input(prompt):
+      """手动输入一轮，再等待无需输入即可启动的定时回合。"""
+      if not calls:
+        return "first"
+      clock.now.return_value = due
+      self.assertTrue(cron_done.wait(5), "定时回合未启动")
+      return "q"
+
+    with (
+      patch("lota.main.CronScheduler", return_value=scheduler),
+      patch("lota.main.datetime") as clock,
+      patch("lota.main.build_model"),
+      patch("lota.main.build_agent", return_value=Mock(invoke=invoke)) as build,
+      patch("lota.main.speak") as speak,
+      patch("builtins.input", side_effect=read_input),
+      patch("builtins.print") as output,
+    ):
+      clock.now.return_value = due.replace(hour=8)
+      main()
+
+    self.assertIs(build.call_args.kwargs["cron_scheduler"], scheduler)
+    self.assertEqual(calls, [["first"], ["first", "reply: first", "检查"]])
+    speak.assert_called_once_with("reply: first")
+    self.assertTrue(any(
+      "reply: 检查" in str(call.args[0])
+      for call in output.call_args_list
+    ))
