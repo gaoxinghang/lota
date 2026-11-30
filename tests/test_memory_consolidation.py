@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 from lota.middleware.memory import MemoryRecord, MemoryStore
 from lota.middleware.memory.consolidation import (
   CONSOLIDATION_SYSTEM, consolidate_memories,
@@ -68,7 +69,7 @@ class MemoryConsolidationTest(unittest.TestCase):
         "scope": "persistent", "evidence": QUERY,
       }]),
     )
-    result = build_agent(model).invoke({"messages": [
+    result = build_agent(model, CronScheduler()).invoke({"messages": [
       HumanMessage(content=QUERY),
     ]})
     self.assertEqual(result["messages"][-1].text, "好的。")
@@ -84,7 +85,8 @@ class MemoryConsolidationTest(unittest.TestCase):
     model = ToolCallingModel(responses=[
       AIMessage(content=selected), AIMessage(content="两个空格。"),
     ])
-    build_agent(model).invoke({"messages": [HumanMessage(content="缩进？")]})
+    history = [HumanMessage(content="缩进？")]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
     self.assertIn(QUERY, model.calls[-1][0].text)
 
 
@@ -98,7 +100,8 @@ class MemoryConsolidationTest(unittest.TestCase):
           "name": name, "scope": "persistent", "evidence": QUERY,
         }]),
       )
-      build_agent(model).invoke({"messages": [HumanMessage(content=QUERY)]})
+      history = [HumanMessage(content=QUERY)]
+      build_agent(model, CronScheduler()).invoke({"messages": history})
       self.assertEqual(len(model.calls), 2)
       if name == "python_indent":
         self.assertEqual(len(self.store.catalog()), 9)

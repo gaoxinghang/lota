@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 
 
 class MicroCompactTest(unittest.TestCase):
@@ -42,7 +43,7 @@ class MicroCompactTest(unittest.TestCase):
   def run_turn(self, history, *replies):
     """执行一轮并返回模型收到的消息和 Agent 最终历史。"""
     model = ToolCallingModel(responses=[*replies, AIMessage(content="完成")])
-    result = build_agent(model).invoke({"messages": history})
+    result = build_agent(model, CronScheduler()).invoke({"messages": history})
     return model.calls, result["messages"]
 
 

@@ -13,6 +13,7 @@ from langchain_core.messages import (
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 
 
 class SnipCompactTest(unittest.TestCase):
@@ -56,7 +57,7 @@ class SnipCompactTest(unittest.TestCase):
   def run_agent(self, history, *replies):
     """执行一轮，返回测试模型及 Agent 的新历史。"""
     model = ToolCallingModel(responses=[*replies, AIMessage(content="完成")])
-    result = build_agent(model).invoke({"messages": history})
+    result = build_agent(model, CronScheduler()).invoke({"messages": history})
     return model, result["messages"]
 
 

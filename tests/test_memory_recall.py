@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 from lota.main import main
 from lota.middleware.memory import MemoryRecord, MemoryStore, recall_memories
 
@@ -135,7 +136,7 @@ class MemoryRecallTest(unittest.TestCase):
       AIMessage(content="本轮完成"),
     ])
     with patch.object(workspace, "WORKDIR", self.workdir):
-      agent = build_agent(model)
+      agent = build_agent(model, CronScheduler())
       result = agent.invoke({"messages": [
         HumanMessage(content="旧问题"),
         AIMessage(content="甲" * 60_000),
@@ -183,7 +184,7 @@ class MemoryRecallTest(unittest.TestCase):
     for parent in (1, 3, 4):
       system = model.calls[parent][0]
       self.assertIsInstance(system, SystemMessage)
-      self.assertIn("可用工具", system.text)
+      self.assertIn("你叫小蜜", system.text)
       self.assertIn("只记在背景", system.text)
       self.assertIn("以当前请求为准", system.text)
     self.assertIn("你是子 Agent", model.calls[2][0].text)

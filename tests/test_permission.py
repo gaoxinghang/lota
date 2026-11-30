@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 from lota.middleware import permission
 from lota.tools import files, shell
 
@@ -52,7 +53,7 @@ class PermissionTest(unittest.TestCase):
     }])
     final = AIMessage(content="done")
     model = ToolCallingModel(responses=[request, final])
-    state = build_agent(model).invoke({"messages": []})
+    state = build_agent(model, CronScheduler()).invoke({"messages": []})
     self.assertEqual(state["messages"][-1].content, final.content)
     self.assertEqual(len(model.calls), 2)
     result = state["messages"][1]
@@ -180,7 +181,7 @@ class PermissionTest(unittest.TestCase):
       patch.object(shell.subprocess, "run") as run,
     ):
       run.return_value = Mock(stdout="removed", stderr="")
-      state = build_agent(model).invoke({"messages": []})
+      state = build_agent(model, CronScheduler()).invoke({"messages": []})
     self.assertEqual(prompt.call_count, 2)
     run.assert_called_once()
     self.assertEqual(run.call_args.args[0], "rm first")
@@ -336,7 +337,7 @@ class PermissionTest(unittest.TestCase):
       {"name": "glob", "args": {"pattern": "*.missing"}, "id": "allowed"},
     ])
     model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    state = build_agent(model).invoke({"messages": []})
+    state = build_agent(model, CronScheduler()).invoke({"messages": []})
     results = [
       item for item in state["messages"] if isinstance(item, ToolMessage)
     ]

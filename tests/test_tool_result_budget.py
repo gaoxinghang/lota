@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 
 
 class ToolResultBudgetTest(unittest.TestCase):
@@ -47,7 +48,7 @@ class ToolResultBudgetTest(unittest.TestCase):
       self.read_batch(outputs), AIMessage(content="done"),
     ])
     old_output = "旧" * 210_000
-    result = build_agent(model).invoke({"messages": [
+    result = build_agent(model, CronScheduler()).invoke({"messages": [
       HumanMessage(content="旧请求"),
       AIMessage(content="", tool_calls=[{
         "name": "read_file", "args": {"path": "old.txt"}, "id": "old",
@@ -84,7 +85,8 @@ class ToolResultBudgetTest(unittest.TestCase):
     model = ToolCallingModel(responses=[
       self.read_batch(outputs), AIMessage(content="done"),
     ])
-    build_agent(model).invoke({"messages": [HumanMessage(content="读取文件")]})
+    history = [HumanMessage(content="读取文件")]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
 
     results = [m.content for m in model.calls[-1] if isinstance(m, ToolMessage)]
     self.assertEqual(results, outputs)
@@ -97,7 +99,8 @@ class ToolResultBudgetTest(unittest.TestCase):
     model = ToolCallingModel(responses=[
       self.read_batch(outputs), AIMessage(content="done"),
     ])
-    build_agent(model).invoke({"messages": [HumanMessage(content="读取文件")]})
+    history = [HumanMessage(content="读取文件")]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
 
     results = [m.content for m in model.calls[-1] if isinstance(m, ToolMessage)]
     self.assertEqual(results, outputs)
@@ -115,7 +118,8 @@ class ToolResultBudgetTest(unittest.TestCase):
       self.read_batch([output], prefix="child"),
       AIMessage(content="child done"), AIMessage(content="parent done"),
     ])
-    build_agent(model).invoke({"messages": [HumanMessage(content="委派任务")]})
+    history = [HumanMessage(content="委派任务")]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
 
     self.assertFalse(self.output_dir.exists())
     child_result = model.calls[2][-1]

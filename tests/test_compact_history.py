@@ -13,6 +13,7 @@ from langchain_core.messages import (
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 
 
 class CompactHistoryTest(unittest.TestCase):
@@ -30,7 +31,7 @@ class CompactHistoryTest(unittest.TestCase):
   def test_four_steps_share_one_node(self):
     """确认四步压缩共享一个模型前节点。"""
     model = ToolCallingModel(responses=[AIMessage(content="完成")])
-    graph = build_agent(model).get_graph()
+    graph = build_agent(model, CronScheduler()).get_graph()
     nodes = {name for name in graph.nodes if name.endswith(".before_model")}
     compact = "context_compact.before_model"
     self.assertEqual(nodes, {compact})
@@ -50,7 +51,7 @@ class CompactHistoryTest(unittest.TestCase):
       AIMessage(content="已定位问题，测试尚未运行。"),
       AIMessage(content="完成"),
     ])
-    result = build_agent(model).invoke({"messages": history})
+    result = build_agent(model, CronScheduler()).invoke({"messages": history})
 
     self.assertEqual(len(model.calls), 2)
     system, summary_input = model.calls[0]
@@ -87,7 +88,7 @@ class CompactHistoryTest(unittest.TestCase):
       AIMessage(content="读完"), HumanMessage(content="继续"),
     ]
     model = ToolCallingModel(responses=[AIMessage(content="完成")])
-    build_agent(model).invoke({"messages": history})
+    build_agent(model, CronScheduler()).invoke({"messages": history})
 
     self.assertEqual(len(model.calls), 1)
     self.assertFalse(self.transcripts.exists())
@@ -107,7 +108,7 @@ class CompactHistoryTest(unittest.TestCase):
       AIMessage(content="已读取文件"),
       AIMessage(content="完成"),
     ])
-    result = build_agent(model).invoke({"messages": [
+    result = build_agent(model, CronScheduler()).invoke({"messages": [
       HumanMessage(content="先前的任务"), AIMessage(content="甲" * 55_000),
       HumanMessage(content=request),
     ]})
@@ -134,7 +135,8 @@ class CompactHistoryTest(unittest.TestCase):
       }]),
       AIMessage(content="子任务完成"), AIMessage(content="父任务完成"),
     ])
-    build_agent(model).invoke({"messages": [HumanMessage(content="父任务")]})
+    history = [HumanMessage(content="父任务")]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
 
     self.assertEqual(len(model.calls), 4)
     self.assertEqual(model.calls[2][-1].text, "子" * 55_000)
@@ -148,7 +150,7 @@ class CompactHistoryTest(unittest.TestCase):
     model = ToolCallingModel(responses=[
       AIMessage(content=""), AIMessage(content="完成"),
     ])
-    result = build_agent(model).invoke({"messages": history})
+    result = build_agent(model, CronScheduler()).invoke({"messages": history})
 
     self.assertEqual(model.calls[-1][1:], history)
     self.assertEqual(result["messages"][:-1], history)

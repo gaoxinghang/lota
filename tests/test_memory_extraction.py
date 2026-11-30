@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.tools.cron import CronScheduler
 from lota.middleware.memory import MemoryStore
 
 QUERY = "以后 Python 都用两个空格缩进。"
@@ -40,7 +41,7 @@ class MemoryExtractionTest(unittest.TestCase):
       responses=[AIMessage(content="好的。")],
       extraction_reply=json.dumps([CANDIDATE]),
     )
-    result = build_agent(model).invoke({"messages": [
+    result = build_agent(model, CronScheduler()).invoke({"messages": [
       HumanMessage(content=QUERY),
     ]})
     self.assertEqual(len(model.extraction_calls), 1)
@@ -53,7 +54,7 @@ class MemoryExtractionTest(unittest.TestCase):
     new_model = ToolCallingModel(responses=[
       AIMessage(content="[0]"), AIMessage(content="两个空格。"),
     ])
-    build_agent(new_model).invoke({"messages": [
+    build_agent(new_model, CronScheduler()).invoke({"messages": [
       HumanMessage(content="我喜欢什么缩进？"),
     ]})
     self.assertIn(CANDIDATE["body"], new_model.calls[1][0].text)
@@ -71,7 +72,7 @@ class MemoryExtractionTest(unittest.TestCase):
       AIMessage(content="本轮最终答复"),
     ])
     with patch("builtins.print"):
-      build_agent(model).invoke({"messages": [
+      build_agent(model, CronScheduler()).invoke({"messages": [
         HumanMessage(content="旧问题"),
         AIMessage(content="甲" * 60_000),
         HumanMessage(content=QUERY),
@@ -90,7 +91,8 @@ class MemoryExtractionTest(unittest.TestCase):
           responses=[AIMessage(content="好的。")],
           extraction_reply=json.dumps([CANDIDATE | {"evidence": query}]),
         )
-        build_agent(model).invoke({"messages": [HumanMessage(content=query)]})
+        history = [HumanMessage(content=query)]
+        build_agent(model, CronScheduler()).invoke({"messages": history})
         self.assertEqual(model.extraction_calls, [])
     self.assertFalse((self.workdir / ".memory").exists())
 
@@ -108,7 +110,8 @@ class MemoryExtractionTest(unittest.TestCase):
       responses=[AIMessage(content="只在助手回复里")],
       extraction_reply=json.dumps([CANDIDATE | fields for fields in cases]),
     )
-    build_agent(model).invoke({"messages": [HumanMessage(content=QUERY)]})
+    history = [HumanMessage(content=QUERY)]
+    build_agent(model, CronScheduler()).invoke({"messages": history})
     self.assertEqual(len(model.extraction_calls), 1)
     self.assertEqual(self.store.catalog(), [])
 
@@ -119,14 +122,16 @@ class MemoryExtractionTest(unittest.TestCase):
       responses=[AIMessage(content="好的。")],
       extraction_reply=json.dumps([CANDIDATE, CANDIDATE | {"name": "copy"}]),
     )
-    build_agent(first).invoke({"messages": [HumanMessage(content=QUERY)]})
+    history = [HumanMessage(content=QUERY)]
+    build_agent(first, CronScheduler()).invoke({"messages": history})
     second = ToolCallingModel(
       responses=[AIMessage(content="[]"), AIMessage(content="知道了。")],
       extraction_reply=json.dumps([CANDIDATE | {
         "name": "other", "description": "另一个简介",
       }]),
     )
-    build_agent(second).invoke({"messages": [HumanMessage(content=QUERY)]})
+    history = [HumanMessage(content=QUERY)]
+    build_agent(second, CronScheduler()).invoke({"messages": history})
     self.assertEqual([filename for filename, _ in self.store.catalog()], [
       "python_indent.md",
     ])
@@ -144,7 +149,7 @@ class MemoryExtractionTest(unittest.TestCase):
           patch.object(MemoryStore, "save", side_effect=OSError),
           self.assertLogs("lota.middleware.memory", level="WARNING"),
         ):
-          result = build_agent(model).invoke({"messages": [
+          result = build_agent(model, CronScheduler()).invoke({"messages": [
             HumanMessage(content=QUERY),
           ]})
         self.assertEqual(result["messages"][-1].text, "照常回答")
