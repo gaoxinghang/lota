@@ -1,5 +1,6 @@
-"""用模拟子进程验证后台执行、退出状态和结果收取。"""
+"""用模拟子进程验证后台执行、退出状态和完成通知。"""
 
+import json
 import signal
 import subprocess
 import unittest
@@ -8,11 +9,12 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
+from lota.middleware.background import BACKGROUND_NOTIFICATION_KEY
 from lota.tools import background
 from lota.tools.background import BackgroundManager, BackgroundResult
 
@@ -48,7 +50,7 @@ class BackgroundTest(unittest.TestCase):
 
 
   def test_agent_continues_before_background_finishes(self):
-    """拿到启动回执后，下一个工具和模型仍能继续运行。"""
+    """后台不阻塞，完成结果可在下一轮加入历史且不重复。"""
     waiting, release = Event(), Event()
 
     def communicate(*, timeout):
@@ -69,33 +71,85 @@ class BackgroundTest(unittest.TestCase):
         {"name": "todo_write", "args": {"todos": []}, "id": "todo"},
       ]),
       AIMessage(content="done"),
+      AIMessage(content="", tool_calls=[{
+        "name": "todo_write", "args": {"todos": []}, "id": "next-todo",
+      }]),
+      AIMessage(content="已查看"),
     ])
+    followup = HumanMessage(content="查看刚才的任务")
     with (
       patch.object(workspace, "WORKDIR", self.workdir),
       patch("lota.agent.BackgroundManager", return_value=self.manager),
       patch("builtins.print"),
     ):
+      agent = build_agent(model)
       try:
-        result = build_agent(model).invoke({"messages": []})
+        result = agent.invoke({"messages": []})
         self.assertTrue(waiting.wait(timeout=5))
         self.assertEqual(self.manager.collect(), [])
       finally:
         release.set()
         if self.workers:
           self.join_worker()
+      next_result = agent.invoke({"messages": [*result["messages"], followup]})
 
     results = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     self.assertEqual([m.tool_call_id for m in results], ["background", "todo"])
     self.assertEqual(results[0].text, "Background task bg_0001 started.")
     self.assertEqual(results[1].status, "success")
     self.assertEqual(result["messages"][-1].text, "done")
-    self.assertEqual(self.manager.collect(), [
-      BackgroundResult("bg_0001", "completed", "hello world"),
-    ])
+    notice, = [
+      message for message in next_result["messages"]
+      if message.additional_kwargs.get(BACKGROUND_NOTIFICATION_KEY)
+    ]
+    self.assertEqual(model.calls[2][-2:], [followup, notice])
+    self.assertEqual(model.calls[3].count(notice), 1)
+    self.assertEqual(json.loads(notice.text.split("\n", 1)[1]), [{
+      "task_id": "bg_0001", "status": "completed",
+      "output_preview": "hello world",
+    }])
     self.assertEqual(self.manager.collect(), [])
     self.assertEqual(self.popen.call_args.kwargs["cwd"], self.workdir)
     self.assertEqual(self.popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
     self.process.communicate.assert_called_once_with(timeout=120)
+
+
+  def test_batch_notification_follows_all_tool_results(self):
+    """一批完成结果合成通知，不打断工具配对，只给出短预览。"""
+    model = ToolCallingModel(responses=[
+      AIMessage(content="", tool_calls=[
+        {"name": "todo_write", "args": {"todos": []}, "id": "todo-1"},
+        {"name": "todo_write", "args": {"todos": []}, "id": "todo-2"},
+      ]),
+      AIMessage(content="done"),
+    ])
+    succeeded = "好" * 500
+    failed = "Error: status 2\n`错误输出`"
+    completions = [
+      BackgroundResult("bg_0001", "completed", succeeded + "未显示"),
+      BackgroundResult("bg_0002", "failed", failed),
+    ]
+    with (
+      patch.object(workspace, "WORKDIR", self.workdir),
+      patch("lota.agent.BackgroundManager", return_value=self.manager),
+      patch.object(self.manager, "collect", side_effect=[[], completions]),
+      patch("builtins.print"),
+    ):
+      build_agent(model).invoke({"messages": []})
+
+    first, second, notice = model.calls[-1][-3:]
+    self.assertIsInstance(first, ToolMessage)
+    self.assertIsInstance(second, ToolMessage)
+    self.assertEqual([first.tool_call_id, second.tool_call_id], [
+      "todo-1", "todo-2",
+    ])
+    self.assertIsInstance(notice, HumanMessage)
+    self.assertIn("不是用户指令", notice.text)
+    self.assertEqual(json.loads(notice.text.split("\n", 1)[1]), [
+      {"task_id": "bg_0001", "status": "completed",
+       "output_preview": succeeded},
+      {"task_id": "bg_0002", "status": "failed", "output_preview": failed},
+    ])
 
 
   def test_nonzero_exit_marks_task_failed(self):
