@@ -30,25 +30,16 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
   Returns:
       带权限检查、计划和技能工具的 Agent，使用 invoke 调用。
   """
-  file_tools = [read_file, write_file, edit_file, glob]
   child_agent = create_agent(
     model=model,
     system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
-    tools=[bash, *file_tools],
+    tools=[bash, read_file, write_file, edit_file, glob],
     middleware=[permission_middleware],
     checkpointer=False,
   )
 
   background = BackgroundManager(workspace.WORKDIR)
-  parent_tools = [build_parent_bash(background), *file_tools]
   skill_tool, skill_prompt = build_skill_tool(workspace.WORKDIR)
-  if skill_tool is not None:
-    parent_tools.append(skill_tool)
-  parent_tools.extend([
-    build_todo_tool(),
-    build_subagent_tool(child_agent),
-    *build_task_tools(workspace.WORKDIR),
-  ])
 
   return create_agent(
     model=model,
@@ -73,7 +64,17 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       "确认做完后再用 `complete_task` 标记完成。"
       + skill_prompt
     ),
-    tools=parent_tools,
+    tools=[
+      build_parent_bash(background),
+      read_file,
+      write_file,
+      edit_file,
+      glob,
+      *([skill_tool] if skill_tool is not None else []),
+      build_todo_tool(),
+      build_subagent_tool(child_agent),
+      *build_task_tools(workspace.WORKDIR),
+    ],
     middleware=[
       tool_logging, permission_middleware, build_context_compact(model),
       build_background_notifications(background),
