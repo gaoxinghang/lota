@@ -12,7 +12,7 @@ from lota.middleware.memory import MemoryMiddleware
 from lota.middleware.permission import permission_middleware
 from lota.middleware.tool_logging import tool_logging
 from lota.tools.files import edit_file, glob, read_file, write_file
-from lota.tools.shell import bash
+from lota.tools.shell import bash, parent_bash
 from lota.tools.skills import build_skill_tool
 from lota.tools.subagent import build_subagent_tool
 from lota.tools.tasks import build_task_tools
@@ -28,16 +28,16 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
   Returns:
       带权限检查、计划和技能工具的 Agent，使用 invoke 调用。
   """
-  base_tools = [bash, read_file, write_file, edit_file, glob]
+  file_tools = [read_file, write_file, edit_file, glob]
   child_agent = create_agent(
     model=model,
     system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
-    tools=base_tools,
+    tools=[bash, *file_tools],
     middleware=[permission_middleware],
     checkpointer=False,
   )
 
-  parent_tools = base_tools.copy()
+  parent_tools = [parent_bash, *file_tools]
   skill_tool, skill_prompt = build_skill_tool(workspace.WORKDIR)
   if skill_tool is not None:
     parent_tools.append(skill_tool)

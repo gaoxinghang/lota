@@ -56,6 +56,12 @@ class AgentTest(unittest.TestCase):
       child_tools, ["bash", "read_file", "write_file", "edit_file", "glob"],
     )
     self.assertEqual(child_call.kwargs["middleware"], [permission_middleware])
+    child_bash, parent_bash = (
+      call.kwargs["tools"][0] for call in (child_call, parent_call)
+    )
+    self.assertNotIn("run_in_background", child_bash.args)
+    self.assertEqual(parent_bash.args["run_in_background"]["type"], "boolean")
+    self.assertIs(parent_bash.args["run_in_background"]["default"], False)
     self.assertEqual(parent_tools, [
       *child_tools, "todo_write", "run_subagent", "create_task", "update_task",
       "list_tasks", "get_task", "claim_task", "complete_task",

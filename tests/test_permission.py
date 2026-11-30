@@ -168,6 +168,25 @@ class PermissionTest(unittest.TestCase):
       self.assertEqual(prompt.call_count, 2)
 
 
+  def test_background_flag_follows_permission_checks(self):
+    """后台标记不跳过审批，也不会在尚不支持时退回同步执行。"""
+    with (
+      patch("builtins.input", side_effect=["n", "y"]) as prompt,
+      patch.object(shell.subprocess, "run") as run,
+    ):
+      args = {"command": "rm file.txt", "run_in_background": True}
+      denied = self.run_tool("bash", args)
+      approved = self.run_tool("bash", args)
+
+    self.assertEqual(prompt.call_count, 2)
+    self.assertEqual(denied.content, "Permission denied.")
+    self.assertEqual(
+      approved.content, "Error: Background execution is not supported yet.",
+    )
+    self.assertEqual(approved.status, "error")
+    run.assert_not_called()
+
+
   def test_batch_approval_is_serial(self):
     """同批审批按请求顺序执行，批准不复用于后续调用。"""
     request = AIMessage(content="", tool_calls=[
@@ -197,9 +216,11 @@ class PermissionTest(unittest.TestCase):
     """普通 Shell 和工作区内读写、内部链接、Glob 直接放行。"""
     with patch.object(shell.subprocess, "run") as run:
       run.return_value = Mock(stdout="hello", stderr="")
-      self.assertEqual(
-        self.run_tool("bash", {"command": "echo hello"}).content, "hello"
-      )
+      for flags in ({}, {"run_in_background": False}):
+        with self.subTest(flags=flags):
+          result = self.run_tool("bash", {"command": "echo hello", **flags})
+          self.assertEqual(result.content, "hello")
+      self.assertEqual(run.call_count, 2)
     self.run_tool("write_file", {"path": "demo.txt", "content": "hello"})
     self.run_tool("edit_file", {
       "path": "demo.txt", "old_text": "hello", "new_text": "world",
