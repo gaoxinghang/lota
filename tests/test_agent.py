@@ -61,7 +61,7 @@ class AgentTest(unittest.TestCase):
     )
     self.assertIs(child_bash, parent_bash)
     self.assertEqual(set(parent_bash.args), {"command"})
-    self.assertEqual(parent_tools, [*child_tools, "run_subagent"])
+    self.assertEqual(parent_tools, [*child_tools, "load_skill", "run_subagent"])
     for name in parent_tools:
       self.assertIn(f"`{name}`", parent_call.kwargs["system_prompt"])
 

@@ -58,7 +58,7 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       write_file,
       edit_file,
       glob,
-      *([skill_tool] if skill_tool is not None else []),
+      skill_tool,
       build_subagent_tool(child_agent),
     ],
     middleware=[

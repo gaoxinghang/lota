@@ -107,22 +107,18 @@ class SkillLoader:
     return self._skills[name][1]
 
 
-def build_skill_tool(workdir: Path) -> tuple[BaseTool | None, str]:
+def build_skill_tool(workdir: Path) -> tuple[BaseTool, str]:
   """从工作区构建技能工具和对应的提示词片段。
 
   Args:
       workdir: Agent 的工作目录。
 
   Returns:
-      load_skill 工具和提示词片段；没有可用技能时返回 (None, "")。
+      load_skill 工具和提示词片段。
   """
   loader = SkillLoader(workdir)
-  catalog = loader.catalog()
-  if not catalog:
-    return None, ""
-
   prompt = (
-    f"\n\n可用技能：\n{catalog}\n"
+    f"\n\n可用技能：\n{loader.catalog()}\n"
     "任务适用某项技能时，先用 `load_skill` 读取完整说明。"
   )
   return tool(loader.load_skill), prompt
