@@ -2,12 +2,9 @@
 
 import subprocess
 
-from langchain_core.tools import tool
-
 from lota import workspace
 
 
-@tool
 def bash(command: str) -> str:
   """在启动时的工作目录执行 shell 命令，并返回合并后的输出。
 

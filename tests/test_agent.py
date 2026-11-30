@@ -1,6 +1,7 @@
 """使用真实 Agent 和预设模型回复验证分发，不请求外部 API。"""
 
 import unittest
+from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,7 +9,6 @@ from unittest.mock import patch
 from langchain_core.messages import (
   AIMessage, HumanMessage, SystemMessage, ToolMessage,
 )
-from langchain_core.tools import BaseTool
 
 from fake_model import ToolCallingModel
 from lota import workspace
@@ -56,11 +56,10 @@ class AgentTest(unittest.TestCase):
     create_child.assert_called_once()
     create_parent.assert_called_once()
     child_call, parent_call = create_child.call_args, create_parent.call_args
-    child_tools = [item.name for item in child_call.kwargs["tools"]]
-    parent_tools = [
-      item.name if isinstance(item, BaseTool) else item.__name__
-      for item in parent_call.kwargs["tools"]
-    ]
+    child_tools, parent_tools = (
+      [item.__name__ for item in call.kwargs["tools"]]
+      for call in (child_call, parent_call)
+    )
     self.assertEqual(
       child_tools, ["bash", "read_file", "write_file", "edit_file", "glob"],
     )
@@ -69,7 +68,7 @@ class AgentTest(unittest.TestCase):
       call.kwargs["tools"][0] for call in (child_call, parent_call)
     )
     self.assertIs(child_bash, parent_bash)
-    self.assertEqual(set(parent_bash.args), {"command"})
+    self.assertEqual(set(signature(parent_bash).parameters), {"command"})
     self.assertEqual(parent_tools, [
       *child_tools, "load_skill", "run_subagent",
       "schedule_cron", "list_crons", "cancel_cron",

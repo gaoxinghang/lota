@@ -2,12 +2,9 @@
 
 from glob import glob as glob_paths
 
-from langchain_core.tools import tool
-
 from lota import workspace
 
 
-@tool
 def read_file(path: str, limit: int | None = None) -> str:
   """读取 UTF-8 文本文件，可限制返回行数；调用方负责权限审批。
 
@@ -33,7 +30,6 @@ def read_file(path: str, limit: int | None = None) -> str:
   return "\n".join(lines)
 
 
-@tool
 def write_file(path: str, content: str) -> str:
   """写入 UTF-8 文本，覆盖文件并创建父目录；调用方负责权限审批。
 
@@ -54,7 +50,6 @@ def write_file(path: str, content: str) -> str:
   return f"Wrote {len(content)} characters to {path}"
 
 
-@tool
 def edit_file(path: str, old_text: str, new_text: str) -> str:
   """精确替换 UTF-8 文件的第一处匹配文本；调用方负责权限审批。
 
@@ -84,7 +79,6 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
   return f"Edited {path}"
 
 
-@tool
 def glob(pattern: str) -> str:
   """查找匹配 Glob 模式的路径，支持 ** 递归；调用方负责权限审批。
 

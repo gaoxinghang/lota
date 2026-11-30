@@ -121,7 +121,7 @@ Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下
 | `edit_file` | 精确替换第一处匹配文本，不存在则报错 |
 | `glob` | 按模式查找路径，支持 `**` 递归，最多返回 200 条 |
 
-`@tool` 从函数签名与文档字符串生成工具定义，不手写 JSON Schema。
+`create_agent` 根据函数签名和文档字符串自动生成工具定义，不手写 JSON Schema。
 `lota/agent.py` 在 `build_agent()` 中注册父 Agent 的工具。
 新增工具时，在 `lota/tools/` 定义后加入注册列表；
 有审批需求时，再到 `lota/middleware/permission.py` 添加规则。
@@ -154,7 +154,7 @@ LangChain 工具 Schema 校验，再进入三道闸门：
 
 与 s02 不同，工作区外的读写、编辑和 Glob 搜索现在可以经批准执行。
 路径权限统一由 `check_rules` 检查，工具自身不再限制路径或过滤外部结果；
-直接调用工具的 `invoke` 会绕过中间件中的审批。
+直接调用工具函数不会经过 Agent 中间件的审批。
 
 可在隔离环境中试用：创建工作区文件直接通过，删除文件触发审批，
 读取工作区外文件触发审批，调用 `sudo` 则直接拒绝。

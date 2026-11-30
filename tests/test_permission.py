@@ -1,6 +1,7 @@
 """验证权限闸门和实际工具分发，不调用模型 API 或真实 Shell。"""
 
 import unittest
+from functools import update_wrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -234,10 +235,11 @@ class PermissionTest(unittest.TestCase):
               patch(
                 "builtins.input", return_value="y" if approved else "n"
               ) as prompt,
-              patch.object(
-                handler, "func", autospec=True, side_effect=handler.func
+              patch(
+                f"lota.agent.{name}", autospec=True, side_effect=handler
               ) as execute,
             ):
+              update_wrapper(execute, handler)
               result = self.run_tool(name, args)
               prompt.assert_called_once()
               self.assertEqual(execute.call_count, int(approved))
