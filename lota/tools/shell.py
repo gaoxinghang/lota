@@ -2,11 +2,9 @@
 
 import subprocess
 
-from langchain_core.tools import BaseTool, tool
-from pydantic import StrictBool
+from langchain_core.tools import tool
 
 from lota import workspace
-from lota.tools.background import BackgroundManager
 
 
 @tool
@@ -23,44 +21,6 @@ def bash(command: str) -> str:
   Raises:
       OSError: 子进程无法启动，例如工作目录不存在。
   """
-  return _run_bash(command)
-
-
-def build_parent_bash(background: BackgroundManager) -> BaseTool:
-  """创建能向父 Agent 的后台管理器提交命令的 Shell 工具。
-
-  Args:
-      background: 当前父 Agent 的后台任务管理器。
-
-  Returns:
-      默认同步执行、可显式请求后台执行的 bash 工具。
-  """
-
-  @tool("bash")
-  def parent_bash(command: str, run_in_background: StrictBool = False) -> str:
-    """在启动时的工作目录执行 shell 命令。
-
-    Args:
-        command: 要执行的 shell 命令。
-        run_in_background: 仅独立命令可以在后台执行，默认为 False。
-
-    Returns:
-        合并后的命令输出，或后台任务编号。
-
-    Raises:
-        ValueError: 请求后台执行时命令为空。
-        OSError: 同步命令或后台线程无法启动。
-    """
-    if run_in_background:
-      task_id = background.start(command)
-      return f"Background task {task_id} started."
-    return _run_bash(command)
-
-  return parent_bash
-
-
-def _run_bash(command: str) -> str:
-  """同步运行命令，合并并截断子进程输出。"""
   try:
     done = subprocess.run(
       command,

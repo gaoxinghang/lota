@@ -38,9 +38,9 @@ class SnipCompactTest(unittest.TestCase):
 
 
   def batch(self, prefix, size):
-    """创建含 size 次无副作用清单操作的模型回复。"""
+    """创建含 size 次文件搜索的模型回复。"""
     return AIMessage(content="", tool_calls=[
-      {"name": "todo_write", "args": {"todos": []}, "id": f"{prefix}-{i}"}
+      {"name": "glob", "args": {"pattern": "*.missing"}, "id": f"{prefix}-{i}"}
       for i in range(size)
     ])
 
@@ -48,7 +48,7 @@ class SnipCompactTest(unittest.TestCase):
   def completed_batch(self, prefix, size):
     """为历史构造一批带对应结果的工具调用。"""
     return [self.batch(prefix, size), *[
-      ToolMessage(content="No todos.", tool_call_id=f"{prefix}-{i}")
+      ToolMessage(content="(no matches)", tool_call_id=f"{prefix}-{i}")
       for i in range(size)
     ]]
 

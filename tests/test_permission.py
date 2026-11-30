@@ -12,7 +12,6 @@ from lota import workspace
 from lota.agent import build_agent
 from lota.middleware import permission
 from lota.tools import files, shell
-from lota.tools.background import BackgroundManager
 
 
 class PermissionTest(unittest.TestCase):
@@ -66,7 +65,6 @@ class PermissionTest(unittest.TestCase):
     """成功、拒绝和校验失败都统一记录工具日志。"""
     calls = [
       ("write_file", {"path": "demo.txt", "content": "你好\n" * 100}, []),
-      ("todo_write", {"todos": []}, []),
       ("bash", {"command": "sudo ls"}, [
         "\n[blocked] Blocked: 'sudo' is on the deny list",
       ]),
@@ -169,33 +167,6 @@ class PermissionTest(unittest.TestCase):
       self.assertEqual(prompt.call_count, 2)
 
 
-  def test_background_flag_follows_permission_checks(self):
-    """只有参数合法且通过权限检查的请求才提交后台命令。"""
-    with (
-      patch("builtins.input", side_effect=["n", "y"]) as prompt,
-      patch.object(shell.subprocess, "run") as run,
-      patch.object(BackgroundManager, "start", return_value="bg_0001") as start,
-    ):
-      invalid = self.run_tool("bash", {
-        "command": "rm file.txt", "run_in_background": "true",
-      })
-      blocked = self.run_tool("bash", {
-        "command": "sudo ls", "run_in_background": True,
-      })
-      args = {"command": "rm file.txt", "run_in_background": True}
-      denied = self.run_tool("bash", args)
-      approved = self.run_tool("bash", args)
-
-    self.assertEqual(prompt.call_count, 2)
-    self.assertEqual(invalid.status, "error")
-    self.assertEqual(blocked.content, "Permission denied.")
-    self.assertEqual(denied.content, "Permission denied.")
-    self.assertEqual(approved.content, "Background task bg_0001 started.")
-    self.assertEqual(approved.status, "success")
-    start.assert_called_once_with("rm file.txt")
-    run.assert_not_called()
-
-
   def test_batch_approval_is_serial(self):
     """同批审批按请求顺序执行，批准不复用于后续调用。"""
     request = AIMessage(content="", tool_calls=[
@@ -225,11 +196,9 @@ class PermissionTest(unittest.TestCase):
     """普通 Shell 和工作区内读写、内部链接、Glob 直接放行。"""
     with patch.object(shell.subprocess, "run") as run:
       run.return_value = Mock(stdout="hello", stderr="")
-      for flags in ({}, {"run_in_background": False}):
-        with self.subTest(flags=flags):
-          result = self.run_tool("bash", {"command": "echo hello", **flags})
-          self.assertEqual(result.content, "hello")
-      self.assertEqual(run.call_count, 2)
+      result = self.run_tool("bash", {"command": "echo hello"})
+      self.assertEqual(result.content, "hello")
+      run.assert_called_once()
     self.run_tool("write_file", {"path": "demo.txt", "content": "hello"})
     self.run_tool("edit_file", {
       "path": "demo.txt", "old_text": "hello", "new_text": "world",

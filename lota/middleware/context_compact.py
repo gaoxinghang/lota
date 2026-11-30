@@ -16,7 +16,6 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 
 from lota import workspace
-from lota.middleware.background import BACKGROUND_NOTIFICATION_KEY
 
 TOOL_RESULT_BATCH_CHAR_LIMIT = 200_000
 LARGE_RESULT_CHAR_LIMIT = 30_000
@@ -82,8 +81,6 @@ def _latest_request(messages: list[BaseMessage]) -> tuple[int, str] | None:
   for index in range(len(messages) - 1, -1, -1):
     message = messages[index]
     if not isinstance(message, HumanMessage):
-      continue
-    if message.additional_kwargs.get(BACKGROUND_NOTIFICATION_KEY):
       continue
     request = message.additional_kwargs.get(ARCHIVED_REQUEST_KEY, message.text)
     if request is not None:

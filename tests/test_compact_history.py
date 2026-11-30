@@ -13,8 +13,6 @@ from langchain_core.messages import (
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.middleware.context_compact import ARCHIVED_REQUEST_KEY
-from lota.tools.background import BackgroundManager, BackgroundResult
 
 
 class CompactHistoryTest(unittest.TestCase):
@@ -30,16 +28,14 @@ class CompactHistoryTest(unittest.TestCase):
 
 
   def test_four_steps_share_one_node(self):
-    """确认四步压缩共享一个节点，随后才收取后台通知。"""
+    """确认四步压缩共享一个模型前节点。"""
     model = ToolCallingModel(responses=[AIMessage(content="完成")])
     graph = build_agent(model).get_graph()
     nodes = {name for name in graph.nodes if name.endswith(".before_model")}
     compact = "context_compact.before_model"
-    notify = "background_notifications.before_model"
-    self.assertEqual(nodes, {compact, notify})
+    self.assertEqual(nodes, {compact})
     edges = {(edge.source, edge.target) for edge in graph.edges}
-    self.assertIn((compact, notify), edges)
-    self.assertIn((notify, "model"), edges)
+    self.assertIn((compact, "model"), edges)
 
 
   def test_summarizes_oversized_history_and_keeps_current_request(self):
@@ -124,31 +120,6 @@ class CompactHistoryTest(unittest.TestCase):
     files = list(self.transcripts.glob("*.jsonl"))
     self.assertEqual(len(files), 2)
     self.assertTrue(any(output in p.read_text(encoding="utf-8") for p in files))
-
-
-  def test_background_notification_does_not_replace_current_request(self):
-    """通知之后再压缩时，摘要仍保留真正的用户原话。"""
-    request = "读取并检查这个文件"
-    (self.workdir / "file.txt").write_text("文" * 55_000, encoding="utf-8")
-    model = ToolCallingModel(responses=[
-      AIMessage(content="", tool_calls=[{
-        "name": "read_file", "args": {"path": "file.txt"}, "id": "read-file",
-      }]),
-      AIMessage(content="文件已读取"),
-      AIMessage(content="完成"),
-    ])
-    notifications = [BackgroundResult("bg_0001", "completed", "ok")]
-    with patch.object(
-      BackgroundManager, "collect", side_effect=[notifications, []],
-    ):
-      result = build_agent(model).invoke({"messages": [
-        HumanMessage(content=request),
-      ]})
-
-    self.assertIn("bg_0001", model.calls[1][-1].text)
-    marker = result["messages"][0]
-    self.assertEqual(marker.additional_kwargs[ARCHIVED_REQUEST_KEY], request)
-    self.assertIn(f"当前用户请求：\n{request}", marker.text)
 
 
   def test_child_does_not_summarize_history(self):
