@@ -1,13 +1,36 @@
 """入口：读取输入、运行 Agent，显示并播报回复。"""
 
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from io import StringIO
 
 from langchain_core.messages import BaseMessage, HumanMessage
+from langgraph.graph.state import CompiledStateGraph
 
 from lota.agent import build_agent
 from lota.model import build_model
 from lota.voice import speak
+
+
+def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
+  """创建一个保留对话历史的回合函数。
+
+  Args:
+      agent: 同步调用的 Agent。
+
+  Returns:
+      接收请求并返回最终回复的函数，调用方须串行执行。
+  """
+  history: list[BaseMessage] = []
+
+  def run_turn(query: str) -> str:
+    """执行一轮，只在成功后更新历史。"""
+    nonlocal history
+    result = agent.invoke({"messages": [*history, HumanMessage(content=query)]})
+    history = result["messages"]
+    return history[-1].text
+
+  return run_turn
 
 
 def main() -> None:
@@ -23,8 +46,7 @@ def main() -> None:
     pass
 
   agent = build_agent(build_model())
-  history: list[BaseMessage] = []
-
+  run_turn = build_run_turn(agent)
   print("lota · 你的 AI 助理 —— 输入 q 退出\n")
   while True:
     try:
@@ -37,10 +59,7 @@ def main() -> None:
     if not query:
       continue
 
-    history.append(HumanMessage(content=query))
-    result = agent.invoke({"messages": history})
-    history = result["messages"]
-    reply = history[-1].text
+    reply = run_turn(query)
     print(f"\n{reply}\n", flush=True)
     if reply.strip():
       try:
