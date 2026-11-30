@@ -30,7 +30,9 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
     model=model,
     system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
     tools=[bash, read_file, write_file, edit_file, glob],
-    middleware=[permission_middleware],
+    middleware=[
+      permission_middleware,
+    ],
     checkpointer=False,
   )
 
@@ -62,7 +64,9 @@ def build_agent(model: BaseChatModel) -> CompiledStateGraph:
       build_subagent_tool(child_agent),
     ],
     middleware=[
-      tool_logging, permission_middleware, build_context_compact(model),
+      tool_logging,
+      permission_middleware,
+      build_context_compact(model),
       MemoryMiddleware(model, workspace.WORKDIR),
     ],
   ).with_config(
