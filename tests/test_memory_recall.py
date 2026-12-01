@@ -1,19 +1,17 @@
-"""使用离线模型验证 s09 召回和 CLI 接入。"""
+"""使用离线模型验证 s09 召回和语音回合。"""
 
 import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.tools.cron import CronScheduler
-from lota.main import main
+from lota.main import build_run_turn
 from lota.middleware.memory import MemoryRecord, MemoryStore, recall_memories
+from lota.tools.cron import CronScheduler
 
 
 class MemoryRecallTest(unittest.TestCase):
@@ -153,7 +151,7 @@ class MemoryRecallTest(unittest.TestCase):
     self.assertNotIn("只记在背景", "\n".join(m.text for m in result["messages"]))
 
 
-  def test_cli_recalls_once_per_turn_and_keeps_it_out_of_history(self):
+  def test_voice_recalls_once_per_turn_and_keeps_it_out_of_history(self):
     """本轮父 Agent 每次都看到背景，子 Agent 和下轮看不到。"""
     self.save("indent", "缩进偏好", "只记在背景：使用两个空格")
     model = ToolCallingModel(responses=[
@@ -171,12 +169,11 @@ class MemoryRecallTest(unittest.TestCase):
     ])
     with (
       patch.object(workspace, "WORKDIR", self.workdir),
-      patch("lota.main.build_model", return_value=model),
-      patch("builtins.input", side_effect=["看看缩进", "另一题", "q"]),
       patch("builtins.print"),
-      patch("lota.main.speak"),
     ):
-      main()
+      run_turn = build_run_turn(build_agent(model, CronScheduler()))
+      self.assertEqual(run_turn("看看缩进"), "首轮完成")
+      self.assertEqual(run_turn("另一题"), "次轮完成")
 
     self.assertEqual(len(model.calls), 7)
     for selector in (0, 5):

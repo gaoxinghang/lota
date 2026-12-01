@@ -1,20 +1,33 @@
-"""入口：读取输入、运行 Agent，显示并播报回复。"""
+"""通过本机 Unix socket 接收文字，按顺序对话并播报。"""
 
+import fcntl
+import os
+import socket
+import stat
+import sys
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from datetime import datetime
 from io import StringIO
+from pathlib import Path
+from queue import Empty, Full, Queue
 from threading import Event, Thread
-
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
-
 from lota.agent import build_agent
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.voice import speak
 
-PROMPT = "lota › "
+
+ACK = b"OK\n"
+BUSY = b"BUSY\n"
+MAX_MESSAGE_BYTES = 16_384
+MAX_PENDING_MESSAGES = 8
+TIMEOUT_SECONDS = 1
+CRON_POLL_SECONDS = 1
+SOCKET_PATH = Path.home() / "Library/Application Support/lota/voice.sock"
+
 
 def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
   """创建一个保留对话历史的回合函数。
@@ -37,81 +50,167 @@ def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
   return run_turn
 
 
-def _speak_reply(reply: str) -> None:
-  """播报非空回复，失败或中断只打印提示。"""
-  if not reply.strip():
+def _reply(run_turn: Callable[[str], str], message: str) -> None:
+  """生成并播报一条回复；本轮失败不影响下一条。"""
+  try:
+    reply = run_turn(message)
+  except Exception as exc:
+    print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
+    return
+
+  if reply.strip():
+    try:
+      with redirect_stdout(StringIO()):
+        speak(reply)
+    except Exception as exc:
+      print(f"[voice] 播报失败：{exc}", flush=True)
+
+
+def _receive(connection: socket.socket, messages: Queue[str]) -> None:
+  """验证并尝试入队；成功或队满都立即回执。"""
+  connection.settimeout(TIMEOUT_SECONDS)
+  with connection.makefile("rb") as stream:
+    payload = stream.read(MAX_MESSAGE_BYTES + 1)
+  if len(payload) > MAX_MESSAGE_BYTES:
     return
   try:
-    with redirect_stdout(StringIO()):
-      speak(reply)
-  except KeyboardInterrupt:
-    print("[voice] 播报已停止")
-  except Exception as exc:
-    print(f"[voice] 播报失败：{exc}")
+    message = payload.decode("utf-8").strip()
+  except UnicodeDecodeError:
+    return
+  if not message:
+    return
+  try:
+    messages.put_nowait(message)
+  except Full:
+    connection.sendall(BUSY)
+  else:
+    connection.sendall(ACK)
 
 
-def _run_cron_jobs(
-  scheduler: CronScheduler, run_turn: Callable[[str], str], stop: Event,
+def _collect_voice(
+  listener: socket.socket,
+  messages: Queue[str],
+  stop: Event,
 ) -> None:
-  """按本地时间检查计划，依次执行并播报本批到期任务。"""
-  while not stop.wait(1):
-    scheduler.poll_due_jobs(datetime.now())
-    for job in scheduler.take_due_jobs():
-      if stop.is_set():
-        return
+  """接收 Handy 转写，不等待定时检查。"""
+  while not stop.is_set():
+    try:
+      connection, _ = listener.accept()
+    except TimeoutError:
+      continue
+    with connection:
       try:
-        reply = run_turn(job.prompt)
-      except Exception as exc:
-        print(f"\n[cron {job.id}] 执行失败：{exc}\n", flush=True)
-      else:
-        print(f"\n[cron {job.id}] {reply}\n", flush=True)
-        _speak_reply(reply)
+        _receive(connection, messages)
+      except (TimeoutError, ConnectionError):
+        continue
+
+
+def _collect_cron(
+  scheduler: CronScheduler,
+  messages: Queue[str],
+  stop: Event,
+) -> None:
+  """每秒检查定时任务，不等待语音连接。"""
+  while not stop.is_set():
+    scheduler.enqueue_due_jobs(datetime.now(), messages)
+    stop.wait(CRON_POLL_SECONDS)
+
+
+def _serve(path: Path) -> None:
+  """接收语音消息，按入队顺序完成对话和播报。"""
+  path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+  with path.with_suffix(".lock").open("a") as lock:
+    try:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+      raise RuntimeError("语音后台已在运行") from exc
+
+    # 拿到锁后，只清理上一次异常退出遗留的 socket。
+    if path.exists() or path.is_symlink():
+      if not stat.S_ISSOCK(path.lstat().st_mode):
+        raise FileExistsError(f"路径已被其他文件占用：{path}")
+      path.unlink()
+
+    scheduler = CronScheduler()
+    agent = build_agent(build_model(), scheduler)
+    run_turn = build_run_turn(agent)
+    messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)
+    stop = Event()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+      listener.bind(str(path))
+      try:
+        listener.listen()
+        listener.settimeout(TIMEOUT_SECONDS)
+        workers = (
+          Thread(
+            target=_collect_voice,
+            args=(listener, messages, stop),
+            daemon=True,
+          ),
+          Thread(
+            target=_collect_cron,
+            args=(scheduler, messages, stop),
+            daemon=True,
+          ),
+        )
+        for worker in workers:
+          worker.start()
+        try:
+          print("语音后台已就绪，按 Ctrl-C 停止。", flush=True)
+          while all(worker.is_alive() for worker in workers):
+            try:
+              message = messages.get(timeout=TIMEOUT_SECONDS)
+            except Empty:
+              continue
+            _reply(run_turn, message)
+          raise RuntimeError("语音接收或定时检查线程已停止")
+        finally:
+          stop.set()
+          for worker in workers:
+            worker.join(timeout=TIMEOUT_SECONDS)
       finally:
-        print(PROMPT, end="", flush=True)
+        path.unlink()
+
+
+def forward_transcription() -> None:
+  """转发 Handy 从标准输入提供的转写，不往标准输出写文字。"""
+  try:
+    data = sys.stdin.buffer.read(MAX_MESSAGE_BYTES + 1)
+    if len(data) > MAX_MESSAGE_BYTES:
+      raise ValueError(f"消息不能超过 {MAX_MESSAGE_BYTES} 个 UTF-8 字节")
+    if not data.decode("utf-8").strip():
+      raise ValueError("消息不能为空")
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+      connection.settimeout(TIMEOUT_SECONDS)
+      connection.connect(str(SOCKET_PATH))
+      connection.sendall(data)
+      connection.shutdown(socket.SHUT_WR)
+      with connection.makefile("rb") as stream:
+        response = stream.readline(len(BUSY) + 1)
+
+    if response == BUSY:
+      raise RuntimeError("语音后台队列已满，请稍后再试")
+    if response != ACK:
+      raise RuntimeError("语音后台未确认接收")
+  except (FileNotFoundError, ConnectionRefusedError):
+    print("语音后台未运行，请先启动 lota。", file=sys.stderr)
+  except TimeoutError:
+    print("等待语音后台回执超时。", file=sys.stderr)
+  except (OSError, RuntimeError, ValueError) as exc:
+    print(str(exc), file=sys.stderr)
+  # 即使投递失败也正常退出，避免 Handy 回退到粘贴原始转写。
 
 
 def main() -> None:
-  """启动交互式 REPL，输入 q 或按 Ctrl-C 退出。"""
+  """启动语音服务，直到收到 Ctrl-C 或发生启动错误。"""
   try:
-    import readline
-
-    readline.parse_and_bind("set bind-tty-special-chars off")
-    readline.parse_and_bind("set input-meta on")
-    readline.parse_and_bind("set output-meta on")
-    readline.parse_and_bind("set convert-meta off")
-  except ImportError:
-    pass
-
-  scheduler = CronScheduler()
-  agent = build_agent(build_model(), cron_scheduler=scheduler)
-  run_turn = build_run_turn(agent)
-  stop = Event()
-  worker = Thread(
-    target=_run_cron_jobs,
-    args=(scheduler, run_turn, stop),
-    daemon=True,
-  )
-  print("lota · 你的 AI 助理 —— 输入 q 退出\n")
-  worker.start()
-
-  try:
-    while True:
-      try:
-        query = input(PROMPT).strip()
-      except (EOFError, KeyboardInterrupt):
-        break
-
-      if query.lower() in {"q", "exit"}:
-        break
-      if not query:
-        continue
-
-      reply = run_turn(query)
-      print(f"\n{reply}\n", flush=True)
-      _speak_reply(reply)
-  finally:
-    stop.set()
-    worker.join(timeout=1)
+    _serve(SOCKET_PATH)
+  except KeyboardInterrupt:
+    return
+  except (OSError, RuntimeError, ValueError) as exc:
+    raise SystemExit(str(exc)) from exc
 
 
 if __name__ == "__main__":

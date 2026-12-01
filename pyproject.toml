@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lota"
 version = "0.1.0"
-description = "基于 LangChain 的极简命令行 Agent"
+description = "基于 LangChain 的本地语音助理"
 readme = "README.md"
 requires-python = ">=3.12"
 dynamic = ["dependencies"]

@@ -2,7 +2,9 @@
 
 import os
 from functools import cache
+from importlib import import_module
 from pathlib import Path
+
 
 BREEZE_MODEL = "mlx-community/Breeze-TTS-2-mlx-4bit"
 
@@ -17,9 +19,7 @@ def _load_model():
   Raises:
       ImportError: 未安装语音依赖。
   """
-  from mlx_audio.tts.utils import load_model
-
-  return load_model(BREEZE_MODEL)
+  return import_module("mlx_audio.tts.utils").load_model(BREEZE_MODEL)
 
 
 def speak(text: str) -> None:
@@ -45,11 +45,11 @@ def speak(text: str) -> None:
   if not reference.is_file():
     raise FileNotFoundError(f"找不到参考音频：{reference}")
 
-  from mlx.core import zeros
-  from mlx_audio.tts.audio_player import AudioPlayer
+  zeros = import_module("mlx.core").zeros
+  audio_player = import_module("mlx_audio.tts.audio_player").AudioPlayer
 
   model = _load_model()
-  player = AudioPlayer(sample_rate=model.sample_rate)
+  player = audio_player(sample_rate=model.sample_rate)
   player.min_buffer_seconds = 0.35
   has_audio = False
   try:

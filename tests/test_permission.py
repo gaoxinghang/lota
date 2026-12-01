@@ -1,13 +1,10 @@
 """验证权限闸门和实际工具分发，不调用模型 API 或真实 Shell。"""
 
 import unittest
-from functools import update_wrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
-
 from langchain_core.messages import AIMessage, ToolMessage
-
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
@@ -17,7 +14,7 @@ from lota.tools import files, shell
 
 
 class PermissionTest(unittest.TestCase):
-  """覆盖硬拒绝、命令规则、单次审批与越界文件操作。"""
+  """覆盖硬拒绝、命令规则和越界文件操作。"""
 
   def setUp(self):
     """创建临时工作区，默认禁止测试意外请求真实输入。"""
@@ -71,14 +68,13 @@ class PermissionTest(unittest.TestCase):
         "\n[blocked] Blocked: 'sudo' is on the deny list",
       ]),
       ("bash", {"command": "rm x"}, [
-        "\n[permission] Potentially destructive command",
+        "\n[blocked] Potentially destructive command",
       ]),
       ("read_file", {}, []),
     ]
     for name, args, notices in calls:
       with (
         self.subTest(tool=name, args=args),
-        patch("builtins.input", return_value="n"),
         patch("builtins.print") as output,
       ):
         result = self.run_tool(name, args)
@@ -101,7 +97,7 @@ class PermissionTest(unittest.TestCase):
 
 
   def test_hard_deny_never_prompts_or_executes(self):
-    """硬拒绝优先于审批，所有拒绝项都不能启动子进程。"""
+    """硬拒绝优先，所有拒绝项都不能启动子进程。"""
     with patch.object(shell.subprocess, "run") as run:
       for command in permission.DENY_LIST:
         with self.subTest(command=command):
@@ -131,67 +127,13 @@ class PermissionTest(unittest.TestCase):
         self.assertEqual(bool(reason), command in destructive)
 
 
-  def test_approval_inputs(self):
-    """只有明确的 y 或 yes 才批准，其他输入默认拒绝。"""
-    for choice in ["y", "yes", " YES ", "", "n", "no", "ok"]:
-      with self.subTest(choice=choice), patch(
-        "builtins.input", return_value=choice
-      ):
-        self.assertEqual(
-          permission.ask_user("test", "test action"),
-          choice.strip().lower() in {"y", "yes"},
-        )
-
-
-  def test_interrupted_approval_denies(self):
-    """模拟输入抛出 EOFError 或 KeyboardInterrupt 时拒绝执行。"""
+  def test_potentially_destructive_shell_is_blocked_without_prompt(self):
+    """命中原审批规则的命令直接拒绝，不执行也不等待用户。"""
     with patch.object(shell.subprocess, "run") as run:
-      for error in [EOFError, KeyboardInterrupt]:
-        with self.subTest(error=error), patch(
-          "builtins.input", side_effect=error
-        ):
-          result = self.run_tool("bash", {"command": "rm file.txt"})
-          self.assertEqual(result.content, "Permission denied.")
-      run.assert_not_called()
-
-
-  def test_shell_approval_is_per_call(self):
-    """每次危险命令都审批，上次批准不影响下一次拒绝。"""
-    with patch("builtins.input", side_effect=["yes", "n"]) as prompt:
-      with patch.object(shell.subprocess, "run") as run:
-        run.return_value = Mock(stdout="removed", stderr="")
-        args = {"command": "rm file.txt"}
-        self.assertEqual(self.run_tool("bash", args).content, "removed")
-        self.assertEqual(
-          self.run_tool("bash", args).content, "Permission denied."
-        )
-        run.assert_called_once()
-      self.assertEqual(prompt.call_count, 2)
-
-
-  def test_batch_approval_is_serial(self):
-    """同批审批按请求顺序执行，批准不复用于后续调用。"""
-    request = AIMessage(content="", tool_calls=[
-      {"name": "bash", "args": {"command": "rm first"}, "id": "first"},
-      {"name": "bash", "args": {"command": "rm second"}, "id": "second"},
-    ])
-    model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    with (
-      patch("builtins.input", side_effect=["y", "n"]) as prompt,
-      patch.object(shell.subprocess, "run") as run,
-    ):
-      run.return_value = Mock(stdout="removed", stderr="")
-      state = build_agent(model, CronScheduler()).invoke({"messages": []})
-    self.assertEqual(prompt.call_count, 2)
-    run.assert_called_once()
-    self.assertEqual(run.call_args.args[0], "rm first")
-    results = [
-      item for item in state["messages"] if isinstance(item, ToolMessage)
-    ]
-    self.assertEqual(
-      [(item.tool_call_id, item.content) for item in results],
-      [("first", "removed"), ("second", "Permission denied.")],
-    )
+      result = self.run_tool("bash", {"command": "rm file.txt"})
+    self.assertEqual(result.content, "Permission denied.")
+    run.assert_not_called()
+    self.input_mock.assert_not_called()
 
 
   def test_workspace_operations_do_not_prompt(self):
@@ -216,9 +158,10 @@ class PermissionTest(unittest.TestCase):
     self.input_mock.assert_not_called()
 
 
-  def test_outside_file_approval(self):
-    """越界读写和编辑只有批准才执行，覆盖绝对路径和外部链接。"""
+  def test_outside_files_are_blocked(self):
+    """直接拒绝越界读写和编辑，覆盖绝对路径和符号链接。"""
     target = self.outside / "demo.txt"
+    target.write_text("unchanged", encoding="utf-8")
     for path in ["../outside/demo.txt", str(target), "link/demo.txt"]:
       calls = [
         ("read_file", {"path": path}),
@@ -228,59 +171,26 @@ class PermissionTest(unittest.TestCase):
         }),
       ]
       for name, args in calls:
-        for approved in [False, True]:
-          with self.subTest(path=path, tool=name, approved=approved):
-            target.write_text("unchanged", encoding="utf-8")
-            handler = getattr(files, name)
-            with (
-              patch(
-                "builtins.input", return_value="y" if approved else "n"
-              ) as prompt,
-              patch(
-                f"lota.agent.{name}", autospec=True, side_effect=handler
-              ) as execute,
-            ):
-              update_wrapper(execute, handler)
-              result = self.run_tool(name, args)
-              prompt.assert_called_once()
-              self.assertEqual(execute.call_count, int(approved))
-            if not approved:
-              self.assertEqual(result.content, "Permission denied.")
-            elif name == "read_file":
-              self.assertEqual(result.content, "unchanged")
-            else:
-              self.assertFalse(result.content.startswith("Error:"))
-            expected = "unchanged"
-            if approved and name != "read_file":
-              expected = "changed"
-            self.assertEqual(target.read_text(encoding="utf-8"), expected)
+        with self.subTest(path=path, tool=name):
+          result = self.run_tool(name, args)
+          self.assertEqual(result.content, "Permission denied.")
+          self.assertEqual(target.read_text(encoding="utf-8"), "unchanged")
+    self.input_mock.assert_not_called()
 
 
-  def test_outside_glob_approval(self):
-    """越界 Glob 先审批，拒绝不搜索，批准后返回外部匹配。"""
-    target = self.outside / "demo.txt"
-    target.touch()
+  def test_outside_glob_is_blocked(self):
+    """越界 Glob 无论是否有匹配项都不执行搜索。"""
+    (self.outside / "demo.txt").touch()
     cases = [
-      ("../outside/*.txt", "../outside/demo.txt"),
-      (str(self.outside / "*.txt"), str(target)),
-      ("link/*.txt", "link/demo.txt"),
-      ("../outside/*.missing", "(no matches)"),
+      "../outside/*.txt", str(self.outside / "*.txt"),
+      "link/*.txt", "../outside/*.missing",
     ]
-    for pattern, expected in cases:
-      for approved in [False, True]:
-        with self.subTest(pattern=pattern, approved=approved):
-          with (
-            patch(
-              "builtins.input", return_value="y" if approved else "n"
-            ) as prompt,
-            patch.object(files, "glob_paths", wraps=files.glob_paths) as search,
-          ):
-            result = self.run_tool("glob", {"pattern": pattern})
-            prompt.assert_called_once()
-            self.assertEqual(search.call_count, int(approved))
-          self.assertEqual(
-            result.content, expected if approved else "Permission denied."
-          )
+    with patch.object(files, "glob_paths") as search:
+      for pattern in cases:
+        with self.subTest(pattern=pattern):
+          result = self.run_tool("glob", {"pattern": pattern})
+          self.assertEqual(result.content, "Permission denied.")
+    search.assert_not_called()
 
 
   def test_workspace_glob_checks_pattern_only(self):
@@ -301,16 +211,15 @@ class PermissionTest(unittest.TestCase):
 
   def test_denied_write_does_not_create_directories(self):
     """拒绝新建外部文件时，连父目录也不能创建。"""
-    with patch("builtins.input", return_value="n"):
-      result = self.run_tool("write_file", {
-        "path": "../outside/nested/demo.txt", "content": "hello",
-      })
+    result = self.run_tool("write_file", {
+      "path": "../outside/nested/demo.txt", "content": "hello",
+    })
     self.assertEqual(result.content, "Permission denied.")
     self.assertFalse((self.outside / "nested").exists())
 
 
-  def test_invalid_args_fail_before_approval(self):
-    """缺失或错误类型参数先回传校验错误，不进入审批。"""
+  def test_invalid_args_fail_before_rules(self):
+    """缺失或错误类型参数直接回传校验错误，不执行工具。"""
     calls = [
       ("bash", {}),
       ("bash", {"command": None}),

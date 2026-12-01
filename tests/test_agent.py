@@ -1,20 +1,16 @@
 """使用真实 Agent 和预设模型回复验证分发，不请求外部 API。"""
 
 import unittest
-from datetime import datetime
 from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
-
+from unittest.mock import patch
 from langchain_core.messages import (
   AIMessage, HumanMessage, SystemMessage, ToolMessage,
 )
-
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.main import _run_cron_jobs, build_run_turn, main
 from lota.middleware.permission import permission_middleware
 from lota.tools.cron import CronScheduler
 
@@ -29,7 +25,7 @@ class AgentTest(unittest.TestCase):
     self.enterContext(patch.object(workspace, "WORKDIR", self.workspace))
     self.print_log = self.enterContext(patch("builtins.print"))
     self.enterContext(patch(
-      "builtins.input", side_effect=AssertionError("Unexpected approval")
+      "builtins.input", side_effect=AssertionError("Unexpected input")
     ))
 
 
@@ -104,26 +100,6 @@ class AgentTest(unittest.TestCase):
     )
 
 
-  def test_scheduled_prompt_is_used_for_memory_extraction(self):
-    """到期提示词原样作为用户消息，也走平常的记忆提取。"""
-    scheduler = CronScheduler()
-    scheduler.schedule_cron("* * * * *", "检查文件", recurring=False)
-    scheduler.poll_due_jobs(datetime(2026, 6, 1, 9, 0))
-    model = ToolCallingModel(responses=[AIMessage(content="完成")])
-    stop = Mock()
-    stop.wait.side_effect = [False, True]
-    stop.is_set.return_value = False
-    run_turn = build_run_turn(build_agent(model, cron_scheduler=scheduler))
-
-    _run_cron_jobs(scheduler, run_turn, stop)
-
-    query = model.calls[0][-1]
-    self.assertIsInstance(query, HumanMessage)
-    self.assertEqual(query.text, "检查文件")
-    extraction, = model.extraction_calls
-    self.assertIn('"user": "检查文件"', extraction[-1].text)
-
-
   def write_review_skill(self) -> str:
     """写入供集成测试使用的代码审查技能并返回全文。"""
     manifest = self.workspace / "skills" / "review" / "SKILL.md"
@@ -195,7 +171,7 @@ class AgentTest(unittest.TestCase):
 
 
   def test_subagent_isolates_messages_and_checks_permission(self):
-    """子 Agent 可写入工作区，越界读取仍审批，只向父 Agent 返回结论。"""
+    """子 Agent 可写入工作区，拒绝越界读取，只返回结论。"""
     outside = Path(self.enterContext(TemporaryDirectory())).resolve()
     target = outside / "demo.txt"
     target.write_text("outside", encoding="utf-8")
@@ -220,12 +196,7 @@ class AgentTest(unittest.TestCase):
       AIMessage(content="无法读取"),
       AIMessage(content="父 Agent 结束"),
     ])
-    with patch("builtins.input", return_value="n") as approve:
-      messages = self.run_agent(model, [HumanMessage(content="父任务")])
-
-    approve.assert_called_once()
-    self.assertIn("read_file", approve.call_args.args[0])
-    self.assertIn(str(target), approve.call_args.args[0])
+    messages = self.run_agent(model, [HumanMessage(content="父任务")])
     self.assertEqual(
       (self.workspace / "sub.txt").read_text(encoding="utf-8"), "子任务"
     )
@@ -245,7 +216,7 @@ class AgentTest(unittest.TestCase):
     self.assertEqual(output, [
       "\033[33m> run_subagent\033[0m",
       "\033[32m   Args: {'prompt': '调查文件'}\033[0m",
-      "\n[permission] Access outside workspace",
+      "\n[blocked] Access outside workspace",
       "\033[90m无法读取\033[0m",
     ])
 
@@ -385,73 +356,3 @@ class AgentTest(unittest.TestCase):
     ):
       with self.assertRaisesRegex(RuntimeError, "bug"):
         self.run_agent(model, [])
-
-
-  def test_main_keeps_history(self):
-    """命令行跨轮保留完整历史，空输入不调用模型。"""
-    model = ToolCallingModel(responses=[
-      AIMessage(content="first reply"), AIMessage(content="second reply"),
-    ])
-    with (
-      patch("lota.main.build_model", return_value=model),
-      patch("builtins.input", side_effect=["", "first", "second", "q"]),
-      patch("lota.main.speak"),
-    ):
-      main()
-    self.assertEqual(len(model.calls), 2)
-    self.assertIsInstance(model.calls[0][0], SystemMessage)
-    self.assertEqual(
-      [item.content for item in model.calls[1][1:]],
-      ["first", "first reply", "second"],
-    )
-
-
-  def test_main_voice_reads_only_final_replies_and_recovers(self):
-    """只播报最终回复，播报失败后继续对话。"""
-    model = ToolCallingModel(responses=[
-      AIMessage(content="", tool_calls=[{
-        "name": "glob", "args": {"pattern": "*.missing"}, "id": "lookup",
-      }]),
-      AIMessage(content="第一次回复"),
-      AIMessage(content="第二次回复"),
-    ])
-    with (
-      patch("lota.main.build_model", return_value=model),
-      patch("builtins.input", side_effect=["first", "second", "q"]),
-      patch("lota.main.speak", side_effect=[RuntimeError("离线"), None])
-      as speak,
-    ):
-      main()
-
-    self.assertEqual(
-      [entry.args for entry in speak.call_args_list],
-      [("第一次回复",), ("第二次回复",)],
-    )
-    output = [entry.args[0] for entry in self.print_log.call_args_list]
-    self.assertIn("\n第一次回复\n", output)
-    self.assertIn("[voice] 播报失败：离线", output)
-    self.assertIn("\n第二次回复\n", output)
-
-
-  def test_main_denied_approval_continues(self):
-    """审批拒绝本次调用后，仍执行后续调用并返回主输入。"""
-    request = AIMessage(content="", tool_calls=[
-      {"name": "bash", "args": {"command": "rm x"}, "id": "denied"},
-      {"name": "glob", "args": {"pattern": "*.missing"}, "id": "allowed"},
-    ])
-    model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    with (
-      patch("lota.main.build_model", return_value=model),
-      patch("builtins.input", side_effect=["delete x", "n", "q"]),
-      patch("lota.tools.shell.subprocess.run") as run,
-      patch("lota.main.speak"),
-    ):
-      main()
-    run.assert_not_called()
-    results = [
-      item for item in model.calls[-1] if isinstance(item, ToolMessage)
-    ]
-    self.assertEqual(
-      [(item.tool_call_id, item.content) for item in results],
-      [("denied", "Permission denied."), ("allowed", "(no matches)")],
-    )

@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-
 from lota import workspace
 from lota.tools import files, shell
 
@@ -23,11 +22,12 @@ class BashToolsTest(unittest.TestCase):
   def test_timeout_returns_error(self):
     """超时仍返回错误字符串。"""
     error = subprocess.TimeoutExpired("echo hello", 120)
-    with patch.object(subprocess, "run", side_effect=error):
+    with patch.object(subprocess, "run", side_effect=error) as run:
       self.assertEqual(
         shell.bash("echo hello"),
         "Error: Timeout (120s)",
       )
+    self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
 
 
 class FileToolsTest(unittest.TestCase):

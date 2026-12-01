@@ -13,11 +13,11 @@ s08 的四步压缩分别是大工具结果转存、历史裁剪、旧工具结�
 - `lota/model.py`：读取配置，通过 `init_chat_model` 创建模型。
 - `lota/tools/`：Shell（`shell.py`）、文件（`files.py`）、
   子 Agent（`subagent.py`）、技能（`skills.py`）和定时计划（`cron.py`）。
-- `lota/middleware/`：工具日志、权限审批和上下文压缩。
+- `lota/middleware/`：工具日志、权限检查和上下文压缩。
 - `lota/workspace.py`：工具与权限检查共用的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
 - `lota/agent.py`：通过 `create_agent` 注册工具和中间件，配置串行执行。
-- `lota/main.py`：命令行交互，跨轮保留消息历史。
+- `lota/main.py`：启动语音服务、接收 Handy 转写、调度语音和定时回合。
 - `lota/voice.py`：用 Breeze TTS 2 在本机播报最终回复。
 
 建议按以上顺序阅读。
@@ -48,18 +48,7 @@ cp .env.example .env
 使用兼容服务时，填写其 `BASE_URL`、密钥及模型名称，
 并确保服务支持 OpenAI 格式的工具调用。
 
-```sh
-lota
-```
-
-安装会在当前 Python 环境中注册 `lota` 命令，使用前需激活该环境。
-可编辑安装后，修改源码无需重新安装。原来的 `python -m lota.main`
-仍然可用。
-
-可以输入“查找所有 Python 文件，再读取 README.md”，观察工具调用及输出。
-输入 `q`、`exit`，或在主输入提示处按 Ctrl-C / Ctrl-D 退出。
-权限审批提示处只有 `y` / `yes`（不区分大小写）允许执行；
-其他输入或 Ctrl-D 均拒绝本次调用；审批处 Ctrl-C 不保证只拒绝本次调用。
+语音输入由 Handy 提供，回复由 Breeze 播报。完成下面的配置后，才能说话交互。
 
 ## 本地语音播报
 
@@ -71,37 +60,49 @@ python -m pip install -e '.[voice]'
 
 在项目的 `.env` 中填写 `LOTA_VOICE_REFERENCE`（本地参考 WAV 路径，
 支持 `~`）和 `LOTA_VOICE_TRANSCRIPT`（参考音频的逐字台词）。
-直接运行 `lota` 即可播报，不需要启动参数。
 
 Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下载。
 之后在本机合成，参考音频不会作为语音请求发送到云端。模型在第一次
-播报时加载，后续复用。每轮先显示完整文字回复，再边合成边播放，
-不等整段音频生成完，也不播工具日志或审批提示。定时任务的结果同样播报。
-按 Ctrl-C 可停止播报，播报失败也不影响文字对话。
+播报时加载，后续复用。回复边合成边播放，不播工具日志。定时任务的结果同样
+播报。播报失败会记录错误，不影响后续对话。
 模型权重仅限研究和非商业用途。
 
-## 语音后台：本机通信测试
+## 语音输入（Handy）
 
-当前后台只接收文字并回执，不调用模型、不播报，也还未连接 Handy。
-它与 `lota` 交互命令独立，不需要配置模型或安装语音依赖。打开两个终端，
-分别在项目根目录运行：
+1. 在 [Handy][handy] 选择本地转写模型，开启按住说话，快捷键设为 `Fn`，
+   并把粘贴方式设为「无（None）」。
+2. 在刚才安装 lota 的 Python 环境里运行以下命令，创建 Handy 转写钩子。
+   如果之前链接到了 `lota-transcription`，先移走旧链接，再创建新钩子。
 
 ```sh
-# 终端 1：启动测试后台，按 Ctrl-C 停止
-python -m lota.voice_service serve
-
-# 终端 2：发送测试文字
-python -m lota.voice_service send "你好，测试语音"
+hooks="$HOME/Library/Application Support/com.pais.handy/hooks"
+mkdir -p "$hooks"
+(
+  set -C
+  cat > "$hooks/transcription" <<EOF
+#!/bin/sh
+exec "$(command -v python)" -c \\
+  'from lota.main import forward_transcription; forward_transcription()'
+EOF
+) && chmod +x "$hooks/transcription"
 ```
 
-收到后台回执后，发送端显示「已接收」。后台未运行或未回执时，发送端会报错。
-通信只使用 macOS 用户目录下的 `~/Library/Application Support/lota/voice.sock`，
-不监听网络端口，也不记录消息正文。
+3. 在项目根目录运行 `lota`（也可以用 `python -m lota.main`）。
+   看到「语音后台已就绪」后，按住 `Fn` 说话，松开后听回复。
+   终端只显示日志，不接收键盘聊天或审批。按 Ctrl-C 停止服务。
+
+钩子用 `~/Library/Application Support/lota/voice.sock` 把转写交给语音队列，
+不监听网络端口，不向当前窗口粘贴文字。队满或服务未运行时，钩子只输出错误
+日志。服务按顺序处理消息，短期对话历史和定时计划随进程退出而丢失。
+服务依赖 macOS 用户资源库的访问权限，请勿把 socket 目录指向共享位置。
+
+原本需要审批的工具调用现在直接拒绝；未命中权限规则的操作仍可执行，请注意
+语音识别错误。音频在本机转写，但转写文字会发送给配置的聊天模型。
 
 ## 核心流程
 
 ```text
-用户输入 → 模型回复 → 无工具调用 → 打印回复，等待下一轮输入
+语音转写 → 模型回复 → 无工具调用 → 播报回复，等待下一轮输入
                   └→ 有工具调用 → 参数校验 → 权限检查
                                              ├→ 允许 → 执行工具
                                              └→ 拒绝 → 不执行
@@ -114,7 +115,7 @@ python -m lota.voice_service send "你好，测试语音"
 - `init_chat_model(...)`：创建模型，保留现有连接配置。
 - `create_agent(...)`：绑定工具，管理模型调用、工具分发及结果配对。
 - `wrap_tool_call`：日志中间件只为父 Agent 打印工具名、参数和结果预览；
-  权限中间件校验参数、审批并回传错误。
+  权限中间件校验参数、拒绝命中规则的调用并回传错误。
 - `agent.invoke({"messages": history})`：运行一轮并返回完整消息历史。
 
 中文系统提示词由 `create_agent(system_prompt=...)` 配置，不存入对话历史。
@@ -122,10 +123,10 @@ python -m lota.voice_service send "你好，测试语音"
 以及定时计划的限制，
 不重复列出工具。用户输入用 `HumanMessage`；每轮结束后用 Agent 返回的
 `messages` 更新历史。
-`max_concurrency=1` 保持同批工具按请求顺序执行，不并发审批或操作文件。
+`max_concurrency=1` 保持同批工具按请求顺序执行，不并发操作文件。
 未知工具、参数校验和文件操作错误以 `Error:` 结果回传，让模型调整调用。
 
-命令行和中间件均使用同步接口，通过 `invoke` 运行 Agent，
+语音服务和中间件均使用同步接口，通过 `invoke` 运行 Agent，
 通过 `handler(request)` 执行工具，不创建事件循环。
 框架仍可能在线程池中执行工具，串行执行不代表在主线程执行。
 
@@ -145,23 +146,15 @@ python -m lota.voice_service send "你好，测试语音"
 新增工具时，在 `lota/tools/` 定义普通函数或实例方法，再加入
 `lota/agent.py` 中 `create_agent` 的 `tools` 列表。框架用函数名作为工具名，
 根据签名和类型标注生成参数定义，用文档字符串提供说明，不需要手写 JSON Schema。
-有审批需求时，再到 `lota/middleware/permission.py` 添加规则。
+需要限制工具调用时，再到 `lota/middleware/permission.py` 添加规则。
 
 ## 权限管线（s03）
 
 父 Agent 的日志中间件先打印工具名和完整参数。父子 Agent 的工具参数都要通过
-LangChain 工具 Schema 校验，再进入三道闸门：
+LangChain 工具 Schema 校验，再检查拒绝规则。硬拒绝列表沿用原章：
+`rm -rf /`、`sudo`、`shutdown`、`reboot`、`mkfs`、`dd if=`、`> /dev/sda`。
 
-| 闸门 | 匹配条件 | 行为 |
-| --- | --- | --- |
-| 硬拒绝 | 命令包含拒绝列表中的子串 | 直接拒绝，不询问用户 |
-| 规则匹配 | 文件越界或潜在破坏性命令 | 转交用户审批 |
-| 用户审批 | 显示审批原因并询问用户 | 仅明确批准后执行 |
-
-硬拒绝列表沿用原章：`rm -rf /`、`sudo`、`shutdown`、`reboot`、
-`mkfs`、`dd if=`、`> /dev/sda`。硬拒绝优先，用户无法通过审批放行。
-
-需要审批的情况：
+另外，这些情况也会直接拒绝：
 
 - `read_file`、`write_file`、`edit_file` 的目标解析后位于工作目录外，
   包括相对越界、绝对越界和指向外部的符号链接。
@@ -169,23 +162,15 @@ LangChain 工具 Schema 校验，再进入三道闸门：
 - Shell 命令匹配 `rm` / `del` 命令位置规则（不区分大小写），
   或包含原章的 `rm `、`> /etc/`、`chmod 777` 子串。
 
-没有命中规则则直接执行。每次调用单独审批，不记忆上次批准。
-拒绝时回传 `Permission denied.`，仍使用原调用 ID 配对，
-不影响同批后续工具调用。实际审批由程序在执行工具前完成。
-
-与 s02 不同，工作区外的读写、编辑和 Glob 搜索现在可以经批准执行。
-路径权限统一由 `check_rules` 检查，工具自身不再限制路径或过滤外部结果；
-直接调用工具函数不会经过 Agent 中间件的审批。
-
-可在隔离环境中试用：创建工作区文件直接通过，删除文件触发审批，
-读取工作区外文件触发审批，调用 `sudo` 则直接拒绝。
+没有命中规则则直接执行。拒绝时回传 `Permission denied.`，仍使用原调用 ID
+配对，不影响同批后续工具调用。调用底层工具函数不会经过 Agent 的权限检查。
 
 ## 子 Agent（s06）
 
 `run_subagent(prompt)` 同步委派子任务。每次调用从一条新消息开始，
 不接收父对话历史；父 Agent 只收到最终文本，不收到子工具调用和结果。
 子 Agent 只使用 `bash`、`read_file`、`write_file`、`edit_file` 和
-`glob`，与父 Agent 共享工作区和审批规则。子 Agent 只启用权限中间件，
+`glob`，与父 Agent 共享工作区和权限规则。子 Agent 只启用权限中间件，
 不打印工具日志，也不压缩上下文；工具结果仍回传给子模型。
 子 Agent 的 LangGraph 图步上限为 22，达到上限时向父 Agent 返回错误提示。
 
@@ -209,9 +194,9 @@ description: 审查代码改动并找出回归风险。
 父 Agent 调用 `load_skill(name)` 后，完整的 `SKILL.md` 才作为工具结果
 进入当前对话。无效文件和指向技能目录外的文件会跳过；
 同名技能按路径排序只保留第一份并发出警告。
-修改技能后需要重启 CLI。
+修改技能后需要重启语音服务。
 
-可以在本仓库启动 `lota`，输入「请先加载 code-review 技能，再审查当前改动」。
+可以在本仓库启动 `lota`，说「请先加载 code-review 技能，再审查当前改动」。
 加载只返回文本，不执行脚本。简介和加载后的正文会发送给模型，
 请只使用可信的技能文件，不要在技能里放凭据等敏感信息。
 
@@ -289,21 +274,16 @@ description: 审查代码改动并找出回归风险。
 定时计划。五段式 Cron 表达式必须五个字段全部匹配，例如 `0 9 1 * 1` 只在
 1 号恰好是周一时，于 09:00 匹配。
 
-CLI 运行时在后台按本机时间检查计划。到点就把提示词原样交给模型，
-当作用户消息处理。不用额外输入，结果会打印并播报。定时回合和手动回合共用
-对话历史，但不限制两者同时执行；重叠时可能覆盖历史，建议避开定时触发时间
-提交手动任务。定时结果打印后会重画输入提示；正在打字时触发，可能挤乱当前输入。
-定时任务沿用普通审批；如果触发审批，可能与聊天输入争用终端。建议只定时执行
-不需要交互审批的操作。
-
-目前只保存内存计划，退出即丢失。若停机或上一个定时任务仍在执行而错过触发，
-不会补跑。
-执行失败会显示错误，不会立刻重试。
+语音接收和定时检查各用一个线程，共用一个最多积压 8 条消息的队列。
+定时线程约每秒检查一次，队列满时下次再试。主线程按入队顺序交给 Agent 并播报，
+定时任务与语音共用对话历史和权限规则。
+计划只保存在内存里，退出即丢失。停机或队列一直满而错过触发分钟时不会补跑。
+执行失败会记录错误，不会立刻重试。
 
 ## 执行边界
 
 - Shell 命令在启动程序时的工作目录执行，每次启动独立子进程；
-  单次命令中的 `cd` 不会改变后续调用的目录。
+  不读取终端输入，单次命令中的 `cd` 不会改变后续调用的目录。
 - Shell 命令超时为 120 秒，回传输出最多 50000 字符。
   文件读取工具默认不截断；终端日志只显示前 200 字符，不参与工具结果预算。
 - 权限规则是教学示例，不是完整 Shell 解析器，会有误判和漏判；
@@ -311,10 +291,8 @@ CLI 运行时在后台按本机时间检查计划。到点就把提示词原样�
 - 没有沙箱；父 Agent 的框架步数上限设为 `sys.maxsize`，
   避免默认上限提前结束任务。超时与截断不是安全边界。
 - Glob 只检查模式路径，不逐个检查展开后的匹配项；通配符可能匹配到
-  外部符号链接，递归搜索也可能沿链接访问工作区外，且不会因此额外审批。
+  外部符号链接，递归搜索也可能沿链接访问工作区外。
 - 文件路径检查不能防止检查后路径被替换，Bash 也不受路径规则限制。
-- 启动时加载原章的 readline 输入补丁；未安装 readline 时跳过。
-  配置面向 GNU Readline，libedit 后端不保证兼容。
 
 **程序会执行模型生成的 Shell 命令。请在隔离的测试环境中运行，
 不要授予敏感文件或凭据的访问权限。**
@@ -322,10 +300,10 @@ CLI 运行时在后台按本机时间检查计划。到点就把提示词原样�
 ## 测试
 
 使用标准库 `unittest`，不调用模型 API；文件操作只在临时目录中进行。
-Shell 执行和用户输入均使用模拟，覆盖硬拒绝、单次审批、越界文件访问、
-参数校验和工具结果配对，不执行真实危险命令。
-Agent 集成测试还覆盖同批工具顺序、跨轮历史、拒绝审批后继续执行、
-子 Agent 的工具范围和消息隔离、技能按需加载，以及定时计划的创建和查看。
+测试模拟 Shell 执行，覆盖命令拒绝、越界文件访问、参数校验和工具结果配对。
+Agent 集成测试还覆盖同批工具顺序、跨轮历史、拒绝后继续执行、子 Agent 的
+工具范围和消息隔离、技能按需加载，以及定时计划的创建和查看。
+语音服务测试模拟 Handy 和播报，检查转写转发、消息顺序和后台故障处理。
 Cron 单元测试使用固定时间验证五字段匹配、同一分钟去重和取消，不依赖真实时钟。
 
 如果项目依赖有变动，先在虚拟环境里重跑 `python -m pip install -e .`。
@@ -336,6 +314,7 @@ python -m unittest discover -s tests -v
 
 接口说明见 [Models][models]、[Agents][agents] 和 [Middleware][middleware]。
 
+[handy]: https://github.com/cjpais/Handy
 [models]: https://docs.langchain.com/oss/python/langchain/models
 [agents]: https://docs.langchain.com/oss/python/langchain/agents
 [middleware]: https://docs.langchain.com/oss/python/langchain/middleware/custom

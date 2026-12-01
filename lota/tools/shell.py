@@ -1,7 +1,6 @@
-"""Shell 工具，执行权限由 Agent 中间件审批。"""
+"""Shell 工具，执行权限由 Agent 中间件检查。"""
 
 import subprocess
-
 from lota import workspace
 
 
@@ -23,6 +22,7 @@ def bash(command: str) -> str:
       command,
       shell=True,
       cwd=workspace.WORKDIR,
+      stdin=subprocess.DEVNULL,
       capture_output=True,
       text=True,
       errors="replace",

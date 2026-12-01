@@ -1,11 +1,9 @@
 """组装 LangChain Agent 的工具和中间件。"""
 
 import sys
-
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
-
 from lota import workspace
 from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
@@ -25,7 +23,7 @@ def build_agent(
 
   Args:
       model: 尚未绑定工具的聊天模型。
-      cron_scheduler: CLI 共用的定时计划存储。
+      cron_scheduler: 语音服务共用的定时计划存储。
 
   Returns:
       带权限检查和按需技能加载的 Agent，使用 invoke 调用。
@@ -41,7 +39,7 @@ def build_agent(
       "先说结论，默认一两句短句就够。不要复述问题、加客套开场，"
       "也不必逐项汇报工具操作。能用短句说清，就不用标题或列表。"
       "只有用户明确要求展开，或需要交代关键风险、限制时，才多说几句。"
-      "\n\nCLI 运行时，到点会把定时计划的提示词当作用户消息执行。"
+      "\n\n程序运行时，到点会把定时计划的提示词当作用户消息执行。"
       "定时回合的结果同样会播报；计划退出后不保留。"
       f"\n\n可用技能：\n{skill_loader.catalog()}\n"
       "任务适用某项技能时，先用 `load_skill` 读取完整说明。"

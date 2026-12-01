@@ -2,13 +2,11 @@
 
 from collections.abc import Callable
 from typing import Annotated
-
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 from pydantic import StringConstraints
-
 from lota.middleware.permission import permission_middleware
 from lota.tools.files import edit_file, glob, read_file, write_file
 from lota.tools.shell import bash
@@ -27,9 +25,7 @@ def build_subagent_tool(model: BaseChatModel) -> Callable[[str], str]:
     model=model,
     system_prompt="你是子 Agent。用可用工具完成子任务，只返回最终结论。",
     tools=[bash, read_file, write_file, edit_file, glob],
-    middleware=[
-      permission_middleware,
-    ],
+    middleware=[permission_middleware],
   )
 
   def run_subagent(
