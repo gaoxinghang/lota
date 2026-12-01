@@ -14,6 +14,7 @@ from lota.tools.files import edit_file, glob, read_file, write_file
 from lota.tools.shell import bash
 from lota.tools.skills import SkillLoader
 from lota.tools.subagent import build_subagent_tool
+from lota.tools.weather import get_weather
 
 
 def build_agent(
@@ -50,6 +51,7 @@ def build_agent(
       write_file,
       edit_file,
       glob,
+      get_weather,
       skill_loader.load_skill,
       build_subagent_tool(model),
       cron_scheduler.schedule_cron,

@@ -12,7 +12,8 @@ s08 的四步压缩分别是大工具结果转存、历史裁剪、旧工具结�
 
 - `lota/model.py`：读取配置，通过 `init_chat_model` 创建模型。
 - `lota/tools/`：Shell（`shell.py`）、文件（`files.py`）、
-  子 Agent（`subagent.py`）、技能（`skills.py`）和定时计划（`cron.py`）。
+  子 Agent（`subagent.py`）、技能（`skills.py`）、定时计划（`cron.py`）
+  和天气查询（`weather.py`）。
 - `lota/middleware/`：工具日志、权限检查和上下文压缩。
 - `lota/workspace.py`：工具与权限检查共用的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
@@ -143,6 +144,11 @@ EOF
 | `write_file` | 写入或覆盖 UTF-8 文本，自动创建父目录 |
 | `edit_file` | 精确替换第一处匹配文本，不存在则报错 |
 | `glob` | 按模式查找路径，支持 `**` 递归，最多返回 200 条 |
+| `get_weather` | 按经纬度查当前天气和从当地今天起的七天预报 |
+
+例如：`get_weather(latitude=34.15111, longitude=108.945)`。
+工具只接收坐标，不解析地名。坐标会发送给 [Open-Meteo](https://open-meteo.com/)；
+当前天气是模型估算值，个人非商业使用无需天气 API 密钥。
 
 新增工具时，在 `lota/tools/` 定义普通函数或实例方法，再加入
 `lota/agent.py` 中 `create_agent` 的 `tools` 列表。框架用函数名作为工具名，
