@@ -133,19 +133,19 @@ class VoiceServiceTest(unittest.TestCase):
     """启动后台并等待它报告就绪。"""
     server = subprocess.Popen(
       self.server_command, env=self.env, stdin=subprocess.PIPE,
-      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
       text=True, encoding="utf-8",
     )
     self.addCleanup(self._stop, server)
-    self.assertIn("已就绪", self._read_line(server))
+    self.assertIn("已就绪", self._read_line(server.stdout))
     return server
 
 
-  def _read_line(self, server):
-    """在有限时间内等到后台输出。"""
-    ready, _, _ = select.select([server.stdout], [], [], 5)
+  def _read_line(self, stream):
+    """在有限时间内等到指定管道输出。"""
+    ready, _, _ = select.select([stream], [], [], 5)
     self.assertTrue(ready, "等待后台输出超时")
-    return server.stdout.readline().strip()
+    return stream.readline().strip()
 
 
   def _stop(self, server):
@@ -169,7 +169,7 @@ class VoiceServiceTest(unittest.TestCase):
     result = self._forward("你好\n测试语音")
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertFalse(result.stdout or result.stderr)
-    self.assertEqual(self._read_line(server), "播报：你好")
+    self.assertEqual(self._read_line(server.stderr), "播报：你好")
 
     self._stop(server)
     self.assertFalse(self.path.exists())
@@ -244,7 +244,7 @@ class VoiceServiceTest(unittest.TestCase):
     """播报时仍可确认入队；队满拒绝，之后按顺序播报。"""
     server = self._start()
     self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server), "等待放行")
+    self.assertEqual(self._read_line(server.stderr), "等待放行")
 
     queued = [f"等待 {i}" for i in range(MAX_PENDING_MESSAGES - 1)]
     queued.append("最后一条")
@@ -256,10 +256,17 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertEqual((result.returncode, result.stdout), (0, ""))
     self.assertIn("队列已满", result.stderr)
 
-    output, _ = server.communicate(input="\n", timeout=5)
+    output, playback = server.communicate(input="\n", timeout=5)
+    messages = ["暂停播报", *queued]
     self.assertEqual(
       output.splitlines(),
-      [f"播报：{message}" for message in ["暂停播报", *queued]],
+      [
+        line for message in messages
+        for line in (f"[输入] {message}", f"[lota] {message}")
+      ],
+    )
+    self.assertEqual(
+      playback.splitlines(), [f"播报：{message}" for message in messages],
     )
 
 
@@ -276,10 +283,10 @@ class VoiceServiceTest(unittest.TestCase):
     self.env["LOTA_TEST_CRON"] = "during_playback"
     server = self._start()
     self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server), "等待放行")
+    self.assertEqual(self._read_line(server.stderr), "等待放行")
 
-    output, _ = server.communicate(input="\n", timeout=5)
-    self.assertEqual(output.splitlines(), ["播报：暂停播报", "播报：定时任务"])
+    _, playback = server.communicate(input="\n", timeout=5)
+    self.assertEqual(playback.splitlines(), ["播报：暂停播报", "播报：定时任务"])
 
 
   def test_voice_does_not_wait_for_cron_check(self):
@@ -288,7 +295,7 @@ class VoiceServiceTest(unittest.TestCase):
     server = self._start()
     result = self._forward("放行定时检查")
     self.assertFalse(result.stderr, result.stderr)
-    self.assertEqual(self._read_line(server), "播报：放行定时检查")
+    self.assertEqual(self._read_line(server.stderr), "播报：放行定时检查")
 
 
   def test_cron_check_does_not_wait_for_voice_receive(self):
@@ -298,7 +305,7 @@ class VoiceServiceTest(unittest.TestCase):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
       client.settimeout(4)
       client.connect(str(self.path))
-      self.assertEqual(self._read_line(server), "播报：接收期间到期")
+      self.assertEqual(self._read_line(server.stderr), "播报：接收期间到期")
 
 
 class VoiceTurnTest(unittest.TestCase):
@@ -349,5 +356,7 @@ class VoiceTurnTest(unittest.TestCase):
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),
     ])
+    output.assert_any_call("[输入] 第一条", flush=True)
+    output.assert_any_call("[lota] 回复 2", flush=True)
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)

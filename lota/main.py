@@ -51,7 +51,8 @@ def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
 
 
 def _reply(run_turn: Callable[[str], str], message: str) -> None:
-  """生成并播报一条回复；本轮失败不影响下一条。"""
+  """显示输入和回复，再播报；本轮失败不影响下一条。"""
+  print(f"[输入] {message}", flush=True)
   try:
     reply = run_turn(message)
   except Exception as exc:
@@ -59,6 +60,7 @@ def _reply(run_turn: Callable[[str], str], message: str) -> None:
     return
 
   if reply.strip():
+    print(f"[lota] {reply}", flush=True)
     try:
       with redirect_stdout(StringIO()):
         speak(reply)
