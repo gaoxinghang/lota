@@ -4,7 +4,6 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, NotRequired, cast
-
 import yaml
 from langchain.agents.middleware import (
   AgentMiddleware, AgentState, ModelRequest, ModelResponse,
@@ -13,11 +12,11 @@ from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
-
 from .consolidation import consolidate_memories
 from .extraction import extract_memories, save_new_memories
 from .recall import recall_memories
 from .store import MemoryStore
+
 
 logger = logging.getLogger(__name__)
 

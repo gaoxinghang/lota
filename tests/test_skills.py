@@ -3,7 +3,6 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
 from lota.tools.skills import SkillLoader
 
 

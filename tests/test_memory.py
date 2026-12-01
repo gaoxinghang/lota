@@ -5,9 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
-
 from pydantic import ValidationError
-
 from lota.middleware.memory import MemoryRecord, MemoryStore
 
 

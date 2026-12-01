@@ -6,9 +6,9 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Annotated, Literal
-
 import yaml
 from pydantic import BaseModel, ConfigDict, StringConstraints
+
 
 INDEX_NAME = "MEMORY.md"
 NAME_PATTERN = r"[A-Za-z0-9_]+"

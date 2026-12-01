@@ -5,14 +5,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-
 from langchain_core.messages import AIMessage, HumanMessage
-
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
 from lota.tools.cron import CronScheduler
 from lota.middleware.memory import MemoryStore
+
 
 QUERY = "以后 Python 都用两个空格缩进。"
 CANDIDATE = {

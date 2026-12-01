@@ -1,7 +1,6 @@
 """通过 LangChain 统一接口创建聊天模型。"""
 
 import os
-
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel

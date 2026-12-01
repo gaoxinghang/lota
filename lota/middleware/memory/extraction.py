@@ -2,12 +2,11 @@
 
 import json
 import logging
-
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-
 from .filters import SENSITIVE, TEMPORARY
 from .store import INDEX_NAME, MemoryRecord, MemoryStore
+
 
 DIALOGUE_CHAR_LIMIT = 4_000
 EXTRACTION_SYSTEM = (

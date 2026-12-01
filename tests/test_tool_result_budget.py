@@ -4,9 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent

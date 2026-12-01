@@ -4,6 +4,7 @@ from .middleware import MemoryMiddleware
 from .recall import recall_memories
 from .store import MemoryRecord, MemoryStore
 
+
 __all__ = [
   "MemoryMiddleware", "MemoryRecord", "MemoryStore", "recall_memories",
 ]

@@ -6,7 +6,6 @@ from langchain_core.language_models.fake_chat_models import (
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
-
 from lota.middleware.memory.extraction import EXTRACTION_SYSTEM
 
 

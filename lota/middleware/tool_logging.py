@@ -1,7 +1,6 @@
 """统一打印工具调用参数和结果预览。"""
 
 from collections.abc import Callable
-
 from langchain.agents.middleware import ToolCallRequest, wrap_tool_call
 from langchain_core.messages import ToolMessage
 

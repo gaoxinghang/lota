@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-
 from langchain.agents.middleware import (
   AgentMiddleware, AgentState, before_model,
 )
@@ -14,8 +13,8 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
-
 from lota import workspace
+
 
 TOOL_RESULT_BATCH_CHAR_LIMIT = 200_000
 LARGE_RESULT_CHAR_LIMIT = 30_000

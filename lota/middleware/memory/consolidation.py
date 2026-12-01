@@ -2,13 +2,12 @@
 
 import json
 import logging
-
 import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-
 from .filters import SENSITIVE
 from .store import INDEX_NAME, MemoryRecord, MemoryStore, parse_record
+
 
 CONSOLIDATE_THRESHOLD = 10
 CONSOLIDATE_INPUT_CHAR_LIMIT = 20_000

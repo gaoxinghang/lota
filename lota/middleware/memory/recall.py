@@ -2,12 +2,11 @@
 
 import json
 import re
-
 import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-
 from .store import MemoryStore
+
 
 MAX_RECORDS = 5
 CATALOG_CHAR_LIMIT = 12_000
