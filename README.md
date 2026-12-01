@@ -145,10 +145,15 @@ EOF
 | `edit_file` | 精确替换第一处匹配文本，不存在则报错 |
 | `glob` | 按模式查找路径，支持 `**` 递归，最多返回 200 条 |
 | `get_weather` | 按经纬度查当前天气和从当地今天起的七天预报 |
+| `web_search` | 按关键词联网搜索，返回最多五条网页的标题、链接和摘要 |
 
 例如：`get_weather(latitude=34.15111, longitude=108.945)`。
 工具只接收坐标，不解析地名。坐标会发送给 [Open-Meteo](https://open-meteo.com/)；
 当前天气是模型估算值，个人非商业使用无需天气 API 密钥。
+
+联网搜索需要在 `.env` 中填写 `TAVILY_API_KEY` 并重启 `lota`。
+密钥从 [Tavily 控制台](https://app.tavily.com/) 获取；不搜索可留空。
+例如问「帮我联网查一下 Python 最新稳定版」。关键词会发给 Tavily，请勿包含敏感信息。
 
 新增工具时，在 `lota/tools/` 定义普通函数或实例方法，再加入
 `lota/agent.py` 中 `create_agent` 的 `tools` 列表。框架用函数名作为工具名，

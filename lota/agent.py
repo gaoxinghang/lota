@@ -11,6 +11,7 @@ from lota.middleware.permission import permission_middleware
 from lota.middleware.tool_logging import tool_logging
 from lota.tools.cron import CronScheduler
 from lota.tools.files import edit_file, glob, read_file, write_file
+from lota.tools.search import web_search
 from lota.tools.shell import bash
 from lota.tools.skills import SkillLoader
 from lota.tools.subagent import build_subagent_tool
@@ -52,6 +53,7 @@ def build_agent(
       edit_file,
       glob,
       get_weather,
+      web_search,
       skill_loader.load_skill,
       build_subagent_tool(model),
       cron_scheduler.schedule_cron,

@@ -68,7 +68,7 @@ class AgentTest(unittest.TestCase):
     self.assertIs(child_bash, parent_bash)
     self.assertEqual(set(signature(parent_bash).parameters), {"command"})
     self.assertEqual(parent_tools, [
-      *child_tools, "get_weather", "load_skill", "run_subagent",
+      *child_tools, "get_weather", "web_search", "load_skill", "run_subagent",
       "schedule_cron", "list_crons", "cancel_cron",
     ])
     prompt = parent_call.kwargs["system_prompt"]
