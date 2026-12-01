@@ -80,6 +80,24 @@ Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下
 按 Ctrl-C 可停止播报，播报失败也不影响文字对话。
 模型权重仅限研究和非商业用途。
 
+## 语音后台：本机通信测试
+
+当前后台只接收文字并回执，不调用模型、不播报，也还未连接 Handy。
+它与 `lota` 交互命令独立，不需要配置模型或安装语音依赖。打开两个终端，
+分别在项目根目录运行：
+
+```sh
+# 终端 1：启动测试后台，按 Ctrl-C 停止
+python -m lota.voice_service serve
+
+# 终端 2：发送测试文字
+python -m lota.voice_service send "你好，测试语音"
+```
+
+收到后台回执后，发送端显示「已接收」。后台未运行或未回执时，发送端会报错。
+通信只使用 macOS 用户目录下的 `~/Library/Application Support/lota/voice.sock`，
+不监听网络端口，也不记录消息正文。
+
 ## 核心流程
 
 ```text
