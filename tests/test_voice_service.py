@@ -39,6 +39,8 @@ class ObservedScheduler(CronScheduler):
 
   def enqueue_due_jobs(self, moment, messages):
     """在任务登记后完成检查时通知测试。"""
+    if mode == "seed":
+      return
     if mode == "blocked_cron":
       checking_cron.set()
       if not resume_cron.wait(5):
@@ -80,18 +82,24 @@ def slow_receive(connection, messages):
   real_receive(connection, messages)
 
 
-scheduler = ObservedScheduler()
+def build_scheduler(path):
+  """用服务实际传入的路径初始化调度器。"""
+  global scheduler
+  scheduler = ObservedScheduler(path)
+  if mode in {"1", "seed"}:
+    scheduler.schedule_cron("* * * * *", "定时任务", recurring=False)
+  return scheduler
+
+
 if mode == "blocked_voice":
   main._receive = slow_receive
-if mode == "1":
-  scheduler.schedule_cron("* * * * *", "定时任务", recurring=False)
 
 agent = Mock(invoke=lambda state: state)
 main.speak = fake_speak
 with (
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
-  patch.object(main, "CronScheduler", return_value=scheduler),
+  patch.object(main, "CronScheduler", side_effect=build_scheduler),
 ):
   main.main()
 '''
@@ -104,7 +112,14 @@ class VoiceServiceTest(unittest.TestCase):
     """为每个测试准备独立的短路径，避免超过 Unix socket 路径限制。"""
     home = tempfile.TemporaryDirectory(prefix="lota-", dir="/tmp")
     self.addCleanup(home.cleanup)
-    self.env = os.environ | {"HOME": home.name}
+    self.workdir = Path(home.name) / "workspace"
+    self.workdir.mkdir()
+    source_dir = str(Path(__file__).resolve().parents[1])
+    python_path = os.environ.get("PYTHONPATH")
+    self.env = os.environ | {
+      "HOME": home.name,
+      "PYTHONPATH": os.pathsep.join(filter(None, (source_dir, python_path))),
+    }
     self.path = Path(home.name) / "Library/Application Support/lota/voice.sock"
     self.server_command = [sys.executable, "-c", FAKE_SERVER]
 
@@ -124,7 +139,7 @@ class VoiceServiceTest(unittest.TestCase):
   def _run_server(self):
     """启动一个预期会自行退出的服务进程。"""
     return subprocess.run(
-      self.server_command, env=self.env, capture_output=True,
+      self.server_command, cwd=self.workdir, env=self.env, capture_output=True,
       text=True, encoding="utf-8", timeout=5,
     )
 
@@ -132,8 +147,8 @@ class VoiceServiceTest(unittest.TestCase):
   def _start(self):
     """启动后台并等待它报告就绪。"""
     server = subprocess.Popen(
-      self.server_command, env=self.env, stdin=subprocess.PIPE,
-      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+      self.server_command, cwd=self.workdir, env=self.env,
+      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
       text=True, encoding="utf-8",
     )
     self.addCleanup(self._stop, server)
@@ -273,6 +288,18 @@ class VoiceServiceTest(unittest.TestCase):
   def test_runs_due_job_without_voice_input(self):
     """即使没有发送文字，后台也会执行并播报到期任务。"""
     self.env["LOTA_TEST_CRON"] = "1"
+    result = self._run_server()
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn("播报：定时任务", result.stderr)
+
+
+  def test_runs_saved_job_after_server_restarts(self):
+    """第一次启动只登记，第二次启动自动执行并播报。"""
+    self.env["LOTA_TEST_CRON"] = "seed"
+    self._stop(self._start())
+    self.assertTrue((self.workdir / ".cron.json").is_file())
+
+    del self.env["LOTA_TEST_CRON"]
     result = self._run_server()
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertIn("播报：定时任务", result.stderr)

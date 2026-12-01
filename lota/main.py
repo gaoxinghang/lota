@@ -14,6 +14,7 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
+from lota import workspace
 from lota.agent import build_agent
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
@@ -134,7 +135,7 @@ def _serve(path: Path) -> None:
         raise FileExistsError(f"路径已被其他文件占用：{path}")
       path.unlink()
 
-    scheduler = CronScheduler()
+    scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
     agent = build_agent(build_model(), scheduler)
     run_turn = build_run_turn(agent)
     messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)

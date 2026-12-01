@@ -2,12 +2,19 @@
 
 import unittest
 from datetime import datetime
+from pathlib import Path
 from queue import Queue
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from lota.tools.cron import CronScheduler
 
 
 class CronSchedulerTest(unittest.TestCase):
-  """验证内存调度器，不等待真实时间或调用模型。"""
+  """验证调度器，不等待真实时间或调用模型。"""
+
+  def setUp(self):
+    """为落盘测试准备独立目录。"""
+    self.path = Path(self.enterContext(TemporaryDirectory())) / "cron.json"
 
   def test_requires_all_five_fields_to_match(self):
     """五个字段都必须匹配，包括日期和星期。"""
@@ -68,8 +75,8 @@ class CronSchedulerTest(unittest.TestCase):
 
 
   def test_due_jobs_stay_available_until_there_is_room(self):
-    """语音占满队列时不丢任务，有空位后按登记顺序提交。"""
-    scheduler = CronScheduler()
+    """队列满时计划仍保留，重启后也能按登记顺序提交。"""
+    scheduler = CronScheduler(self.path)
     scheduler.schedule_cron("* * * * *", "第一项", recurring=False)
     scheduler.schedule_cron("* * * * *", "第二项", recurring=False)
     minute = datetime(2026, 6, 1, 9, 0)
@@ -78,6 +85,7 @@ class CronSchedulerTest(unittest.TestCase):
 
     scheduler.enqueue_due_jobs(minute, messages)
     self.assertEqual(messages.get_nowait(), "语音")
+    scheduler = CronScheduler(self.path)
     self.assertIn("第一项", scheduler.list_crons())
     scheduler.enqueue_due_jobs(minute, messages)
     self.assertEqual(messages.get_nowait(), "第一项")
@@ -116,6 +124,56 @@ class CronSchedulerTest(unittest.TestCase):
     scheduler.enqueue_due_jobs(datetime(2026, 6, 1, 9, 0), messages)
     self.assertTrue(messages.empty())
     self.assertEqual(scheduler.list_crons(), "No scheduled cron jobs.")
+
+
+  def test_jobs_keep_their_state_across_restarts(self):
+    """恢复待执行计划，保留取消和触发记录。"""
+    scheduler = CronScheduler(self.path)
+    scheduler.schedule_cron("* * * * *", "周期任务")
+    scheduler.schedule_cron("1 9 * * *", "一次性任务", recurring=False)
+    cancelled = scheduler.schedule_cron("* * * * *", "已取消")
+    scheduler.cancel_cron(cancelled.split()[1].removesuffix(":"))
+
+    messages = Queue()
+    minute = datetime(2026, 6, 1, 9, 0)
+    scheduler.enqueue_due_jobs(minute, messages)
+    self.assertEqual(messages.get_nowait(), "周期任务")
+    self.assertTrue(messages.empty())
+
+    scheduler = CronScheduler(self.path)
+    scheduler.enqueue_due_jobs(minute, messages)
+    self.assertTrue(messages.empty())
+    scheduler.enqueue_due_jobs(minute.replace(minute=1), messages)
+    self.assertEqual(messages.get_nowait(), "周期任务")
+    self.assertEqual(messages.get_nowait(), "一次性任务")
+
+    scheduler = CronScheduler(self.path)
+    self.assertNotIn("一次性任务", scheduler.list_crons())
+    self.assertNotIn("已取消", scheduler.list_crons())
+    scheduler.enqueue_due_jobs(minute.replace(minute=2), messages)
+    self.assertEqual(messages.get_nowait(), "周期任务")
+    self.assertTrue(messages.empty())
+
+
+  def test_rejects_invalid_storage(self):
+    """存档损坏时明确报错，而不是当成空计划表覆盖。"""
+    self.path.write_text("[", encoding="utf-8")
+    with self.assertRaisesRegex(ValueError, "定时计划文件无效"):
+      CronScheduler(self.path)
+    self.assertEqual(self.path.read_text(encoding="utf-8"), "[")
+
+
+  def test_failed_save_keeps_existing_state(self):
+    """取消未能落盘时，内存和磁盘都继续保留原计划。"""
+    scheduler = CronScheduler(self.path)
+    scheduled = scheduler.schedule_cron("* * * * *", "周期任务")
+    job_id = scheduled.split()[1].removesuffix(":")
+    with patch.object(Path, "replace", side_effect=OSError("无法替换")):
+      with self.assertRaises(OSError):
+        scheduler.cancel_cron(job_id)
+    self.assertIn(job_id, scheduler.list_crons())
+    self.assertIn(job_id, CronScheduler(self.path).list_crons())
+    self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
 
   def test_cancel_unknown_job(self):
