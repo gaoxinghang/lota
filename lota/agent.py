@@ -6,6 +6,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
+from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
 from lota.middleware.tool_logging import build_tool_logging
 from lota.tools.cron import CronScheduler
@@ -68,6 +69,7 @@ def build_agent(
     ],
     middleware=[
       build_tool_logging(),
+      build_context_compact(model),
       MemoryMiddleware(model, workspace.WORKDIR),
     ],
   ).with_config(
