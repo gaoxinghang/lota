@@ -12,6 +12,7 @@ dist/
 # Agent 本地数据
 ##################################################
 /.task_outputs/
+/.playwright-mcp/
 /.transcripts/
 /.memory/
 /.memory-stage-*/
