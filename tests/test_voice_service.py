@@ -307,6 +307,29 @@ class VoiceServiceTest(unittest.TestCase):
     )
 
 
+  def test_interrupt_stops_only_current_playback(self):
+    """播报中按 Ctrl+C，保留文字并继续处理已入队的消息。"""
+    server = self._start()
+    self.assertFalse(self._forward("暂停播报").stderr)
+    self.assertEqual(self._read_line(server.stderr), "等待放行")
+    self.assertFalse(self._forward("最后一条").stderr)
+
+    server.send_signal(signal.SIGINT)
+    self.assertEqual(self._read_line(server.stderr), "播报：最后一条")
+    output, _ = server.communicate(timeout=5)
+    self.assertEqual(server.returncode, 0)
+    self.assertIn("[lota] 暂停播报", output)
+    self.assertIn("[voice] 已停止播报", output)
+
+
+  def test_interrupt_while_idle_exits(self):
+    """空闲时按 Ctrl+C 仍退出并清理 socket。"""
+    server = self._start()
+    self._stop(server)
+    self.assertEqual(server.returncode, 0)
+    self.assertFalse(self.path.exists())
+
+
   def test_runs_due_job_without_voice_input(self):
     """即使没有发送文字，后台也会执行并播报到期任务。"""
     self.env["LOTA_TEST_CRON"] = "1"

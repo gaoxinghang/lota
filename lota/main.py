@@ -3,6 +3,7 @@
 import asyncio
 import fcntl
 import os
+import signal
 import socket
 import stat
 import sys
@@ -13,6 +14,7 @@ from io import StringIO
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
+from types import FrameType
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
@@ -58,6 +60,16 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   return run_turn
 
 
+class _PlaybackInterrupted(KeyboardInterrupt):
+  """表示用户只停止当前播报。"""
+
+
+def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
+  """中断播报，同时避免重复按键打断播放器清理。"""
+  signal.signal(signal.SIGINT, signal.SIG_IGN)
+  raise _PlaybackInterrupted
+
+
 async def _reply(run_turn: RunTurn, message: str) -> None:
   """完成异步回合后同步播报；本轮失败不影响下一条。"""
   print(f"\n[输入] {message}\n", flush=True)
@@ -69,11 +81,17 @@ async def _reply(run_turn: RunTurn, message: str) -> None:
 
   if reply.strip():
     print(f"\n[lota] {reply}\n", flush=True)
+    previous_sigint = signal.getsignal(signal.SIGINT)
     try:
+      signal.signal(signal.SIGINT, _interrupt_playback)
       with redirect_stdout(StringIO()):
         speak(reply)
+    except _PlaybackInterrupted:
+      print("[voice] 已停止播报", flush=True)
     except Exception as exc:
       print(f"[voice] 播报失败：{exc}", flush=True)
+    finally:
+      signal.signal(signal.SIGINT, previous_sigint)
 
 
 def _receive(connection: socket.socket, messages: Queue[str]) -> None:
@@ -221,7 +239,7 @@ def forward_transcription() -> None:
 
 
 def main() -> None:
-  """启动语音服务，直到收到 Ctrl-C 或发生启动错误。"""
+  """启动语音服务，直到在播报之外按 Ctrl-C 或发生启动错误。"""
   try:
     asyncio.run(_serve(SOCKET_PATH))
   except KeyboardInterrupt:
