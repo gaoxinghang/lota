@@ -20,7 +20,7 @@ from lota import workspace
 from lota.agent import build_agent
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
-from lota.tools.mcp import MCP_CONFIG_PATH, load_tools
+from lota.tools.mcp import load_tools
 from lota.voice import speak
 
 
@@ -145,7 +145,7 @@ async def _serve(path: Path) -> None:
     async with AsyncExitStack() as sessions:
       scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
       model = build_model()
-      mcp_tools = await load_tools(MCP_CONFIG_PATH, sessions)
+      mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
       agent = build_agent(model, scheduler, mcp_tools)
       run_turn = build_run_turn(agent)
       messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)

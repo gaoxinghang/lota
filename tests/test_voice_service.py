@@ -21,7 +21,9 @@ from lota.tools.cron import CronScheduler
 FAKE_SERVER = '''
 import os
 import sys
+from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from lota import main
 from lota.tools.cron import CronScheduler
@@ -95,10 +97,21 @@ if mode == "blocked_voice":
   main._receive = slow_receive
 
 agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
+mcp_name = os.getenv("LOTA_TEST_MCP")
+mcp_tools = [SimpleNamespace(name=mcp_name)] if mcp_name else []
+
+
+def load_workspace_tools(path, sessions):
+  """确认语音服务从工作目录加载 MCP 配置。"""
+  assert path == Path.cwd() / "mcp.json", path
+  return mcp_tools
+
+
 main.speak = fake_speak
 with (
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
+  patch.object(main, "load_tools", side_effect=load_workspace_tools),
   patch.object(main, "CronScheduler", side_effect=build_scheduler),
 ):
   main.main()
@@ -152,7 +165,8 @@ class VoiceServiceTest(unittest.TestCase):
       text=True, encoding="utf-8",
     )
     self.addCleanup(self._stop, server)
-    self.assertIn("已就绪", self._read_line(server.stdout))
+    self.assertEqual(self._read_line(server.stdout), "")
+    self.assertEqual(server.stdout.readline().strip(), "你好呀 我是小蜜~")
     return server
 
 
@@ -173,6 +187,16 @@ class VoiceServiceTest(unittest.TestCase):
       server.kill()
       server.communicate()
       raise
+
+
+  def test_does_not_list_mcp_tools_at_startup(self):
+    """有 MCP 工具时，启动日志也不打印清单。"""
+    self.env["LOTA_TEST_MCP"] = "mcp_local_echo"
+    self.env["LOTA_TEST_CRON"] = "1"
+    result = self._run_server()
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn("你好呀 我是小蜜~", result.stdout)
+    self.assertNotIn("mcp_local_echo", result.stdout)
 
 
   def test_accepts_chinese_only_from_socket(self):

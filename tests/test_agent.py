@@ -60,6 +60,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
     prompt = create.call_args.kwargs["system_prompt"]
     self.assertNotIn("可用工具：", prompt)
     self.assertIn("到点会把定时计划的提示词当作用户消息执行。", prompt)
+    self.assertIn("本次已注册的 MCP 工具：无。", prompt)
 
 
   async def test_cron_methods_work_as_tools(self):

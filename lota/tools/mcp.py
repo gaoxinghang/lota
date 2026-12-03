@@ -13,7 +13,6 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 
 
-MCP_CONFIG_PATH = Path.home() / ".config/lota/mcp.json"
 logger = logging.getLogger(__name__)
 
 

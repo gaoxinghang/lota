@@ -86,7 +86,7 @@ EOF
 ```
 
 3. 在项目根目录运行 `lota`（也可以用 `python -m lota.main`）。
-   看到「语音后台已就绪」后，按住 `Fn` 说话，松开后听回复。
+   看到「你好呀 我是小蜜~」后，按住 `Fn` 说话，松开后听回复。
    终端显示转写文字、最终回复和日志，不接收键盘聊天或审批。
    最终回复先显示再播报；按 Ctrl-C 停止服务。
 
@@ -151,16 +151,19 @@ EOF
 
 ## MCP 工具
 
-Lota 启动时读取 `~/.config/lota/mcp.json`，文件不存在就不启用 MCP。
+Lota 启动时读取当前工作目录下的 `mcp.json`，文件不存在就不启用 MCP。
+从本仓库运行时，请在项目根目录启动。
 `mcpServers` 下可配置多个服务；每项的 `tools` 只列出要提供给模型的工具原名。
 注册后的名称形如 `mcp_playwright_browser_snapshot`。同一个服务的会话跨回合
 保留，退出时关闭；启动时连不上某个服务会记录警告，不影响其他服务和内置工具。
+实际注册的 MCP 工具名会提供给模型，但不会在启动时打印。
 修改配置后需重启。
 
 - 本地服务用 `transport: "stdio"`、`command`、`args`，可选 `env`。
 - 远程服务用 `transport: "streamable_http"`、`url`，可选 `headers`。
 - `env` 和 `headers` 的值可写 `${变量名}`；缺少对应环境变量时跳过该服务。
-  不要把密钥直接写进配置，只运行可信的 MCP 服务。
+  不要把密钥直接写进配置。`mcp.json` 里的本地服务会启动子进程，
+  只从配置可信的目录启动 Lota。
 
 ### Playwright：连接现有 Chrome
 
@@ -168,12 +171,12 @@ Lota 启动时读取 `~/.config/lota/mcp.json`，文件不存在就不启用 MCP
 Playwright MCP Bridge 扩展。启动 Lota 的终端需要继承
 `PLAYWRIGHT_MCP_EXTENSION_TOKEN`，不用复制到 JSON 文件。
 
-在项目目录中安装更新后的依赖，并把 [配置示例](mcp.example.json) 复制到用户目录：
+在项目根目录安装更新后的依赖，并把 [配置示例](mcp.json.example) 复制为
+本地配置。`mcp.json` 默认不提交到 Git：
 
 ```sh
 python -m pip install -e .
-mkdir -p ~/.config/lota
-cp -n mcp.example.json ~/.config/lota/mcp.json
+cp -n mcp.json.example mcp.json
 ```
 
 如果已有配置，`cp -n` 不会覆盖；把示例里的 `playwright` 项合并到现有

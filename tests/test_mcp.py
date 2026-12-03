@@ -98,6 +98,10 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         run_turn = build_run_turn(build_agent(model, CronScheduler(), tools))
         self.assertEqual(await run_turn("第一轮请求"), "第一轮")
         self.assertEqual(await run_turn("第二轮请求"), "第二轮")
+    prompt = model.calls[0][0].text
+    names = "、".join(tool.name for tool in tools)
+    self.assertIn(f"本次已注册的 MCP 工具：{names}。", prompt)
+    self.assertNotIn("mcp_local_hidden", prompt)
     self.assertEqual([
       (message.tool_call_id, message.text) for message in model.calls[-1]
       if isinstance(message, ToolMessage)
