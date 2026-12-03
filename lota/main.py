@@ -172,7 +172,7 @@ async def _serve(path: Path) -> None:
         for worker in workers:
           worker.start()
         try:
-          print("你好呀 我是小蜜~\n", flush=True)
+          print("\n你好呀 我是小蜜~\n", flush=True)
           while all(worker.is_alive() for worker in workers):
             try:
               message = await asyncio.to_thread(
