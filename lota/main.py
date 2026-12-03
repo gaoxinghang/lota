@@ -1,17 +1,19 @@
 """通过本机 Unix socket 接收文字，按顺序对话并播报。"""
 
+import asyncio
 import fcntl
 import os
 import socket
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import redirect_stdout
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
+from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
@@ -30,32 +32,36 @@ CRON_POLL_SECONDS = 1
 SOCKET_PATH = Path.home() / "Library/Application Support/lota/voice.sock"
 
 
-def build_run_turn(agent: CompiledStateGraph) -> Callable[[str], str]:
+type RunTurn = Callable[[str], Coroutine[Any, Any, str]]
+
+
+def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   """创建一个保留对话历史的回合函数。
 
   Args:
-      agent: 同步调用的 Agent。
+      agent: 支持异步调用的 Agent。
 
   Returns:
-      接收请求并返回最终回复的函数，调用方须串行执行。
+      返回最终回复的协程函数，调用方须逐轮等待。
   """
   history: list[BaseMessage] = []
 
-  def run_turn(query: str) -> str:
+  async def run_turn(query: str) -> str:
     """执行一轮，只在成功后更新历史。"""
     nonlocal history
-    result = agent.invoke({"messages": [*history, HumanMessage(content=query)]})
+    messages = [*history, HumanMessage(content=query)]
+    result = await agent.ainvoke({"messages": messages})
     history = result["messages"]
     return history[-1].text
 
   return run_turn
 
 
-def _reply(run_turn: Callable[[str], str], message: str) -> None:
-  """显示输入和回复，再播报；本轮失败不影响下一条。"""
+def _reply(run_turn: RunTurn, message: str, runner: asyncio.Runner) -> None:
+  """完成异步回合后同步播报；本轮失败不影响下一条。"""
   print(f"\n[输入] {message}\n", flush=True)
   try:
-    reply = run_turn(message)
+    reply = runner.run(run_turn(message))
   except Exception as exc:
     print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
     return
@@ -140,7 +146,10 @@ def _serve(path: Path) -> None:
     run_turn = build_run_turn(agent)
     messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)
     stop = Event()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    with (
+      asyncio.Runner() as runner,
+      socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
+    ):
       listener.bind(str(path))
       try:
         listener.listen()
@@ -166,7 +175,7 @@ def _serve(path: Path) -> None:
               message = messages.get(timeout=TIMEOUT_SECONDS)
             except Empty:
               continue
-            _reply(run_turn, message)
+            _reply(run_turn, message, runner)
           raise RuntimeError("语音接收或定时检查线程已停止")
         finally:
           stop.set()

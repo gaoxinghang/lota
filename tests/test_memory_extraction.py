@@ -24,8 +24,8 @@ CANDIDATE = {
 }
 
 
-class MemoryExtractionTest(unittest.TestCase):
-  """在临时工作区执行父 Agent，不调用真实模型。"""
+class MemoryExtractionTest(unittest.IsolatedAsyncioTestCase):
+  """在临时工作区执行 Agent，不调用真实模型。"""
 
   def setUp(self):
     """为本测试隔离工作区与记忆目录。"""
@@ -34,13 +34,13 @@ class MemoryExtractionTest(unittest.TestCase):
     self.store = MemoryStore(self.workdir)
 
 
-  def test_persistent_preference_is_recalled_by_a_new_agent(self):
+  async def test_persistent_preference_is_recalled_by_a_new_agent(self):
     """轮末保存记录，新 Agent 能从磁盘召回而不依赖旧历史。"""
     model = ToolCallingModel(
       responses=[AIMessage(content="好的。")],
       extraction_reply=json.dumps([CANDIDATE]),
     )
-    result = build_agent(model, CronScheduler()).invoke({"messages": [
+    result = await build_agent(model, CronScheduler()).ainvoke({"messages": [
       HumanMessage(content=QUERY),
     ]})
     self.assertEqual(len(model.extraction_calls), 1)
@@ -53,27 +53,24 @@ class MemoryExtractionTest(unittest.TestCase):
     new_model = ToolCallingModel(responses=[
       AIMessage(content="[0]"), AIMessage(content="两个空格。"),
     ])
-    build_agent(new_model, CronScheduler()).invoke({"messages": [
+    await build_agent(new_model, CronScheduler()).ainvoke({"messages": [
       HumanMessage(content="我喜欢什么缩进？"),
     ]})
     self.assertIn(CANDIDATE["body"], new_model.calls[1][0].text)
 
 
-  def test_extraction_excludes_history_summary_and_tools(self):
-    """长历史被压缩后，仅发本轮原始输入和最终回复给提取模型。"""
+  async def test_extraction_excludes_history_and_tools(self):
+    """提取模型只收到本轮原始输入和最终回复。"""
     model = ToolCallingModel(responses=[
-      AIMessage(content="历史摘要"),
       AIMessage(content="", tool_calls=[{
-        "name": "run_subagent", "args": {"prompt": "检查另一个任务"},
-        "id": "sub",
+        "name": "glob", "args": {"pattern": "*.missing"}, "id": "glob",
       }]),
-      AIMessage(content="子任务输出"),
       AIMessage(content="本轮最终答复"),
     ])
     with patch("builtins.print"):
-      build_agent(model, CronScheduler()).invoke({"messages": [
+      await build_agent(model, CronScheduler()).ainvoke({"messages": [
         HumanMessage(content="旧问题"),
-        AIMessage(content="甲" * 60_000),
+        AIMessage(content="旧答复"),
         HumanMessage(content=QUERY),
       ]})
     self.assertEqual(len(model.extraction_calls), 1)
@@ -82,7 +79,7 @@ class MemoryExtractionTest(unittest.TestCase):
     })
 
 
-  def test_temporary_and_sensitive_input_are_not_extracted(self):
+  async def test_temporary_and_sensitive_input_are_not_extracted(self):
     """已知临时要求或常见凭据不发送给辅助模型，也不落盘。"""
     for query in ("这次用两个空格。", "密码是 example123", "不要记住这条"):
       with self.subTest(query=query):
@@ -91,12 +88,12 @@ class MemoryExtractionTest(unittest.TestCase):
           extraction_reply=json.dumps([CANDIDATE | {"evidence": query}]),
         )
         history = [HumanMessage(content=query)]
-        build_agent(model, CronScheduler()).invoke({"messages": history})
+        await build_agent(model, CronScheduler()).ainvoke({"messages": history})
         self.assertEqual(model.extraction_calls, [])
     self.assertFalse((self.workdir / ".memory").exists())
 
 
-  def test_invalid_candidates_are_not_saved(self):
+  async def test_invalid_candidates_are_not_saved(self):
     """候选需有用户原文支持，且符合持久范围和字段规则。"""
     cases = [
       {"scope": "current_task"},
@@ -110,19 +107,19 @@ class MemoryExtractionTest(unittest.TestCase):
       extraction_reply=json.dumps([CANDIDATE | fields for fields in cases]),
     )
     history = [HumanMessage(content=QUERY)]
-    build_agent(model, CronScheduler()).invoke({"messages": history})
+    await build_agent(model, CronScheduler()).ainvoke({"messages": history})
     self.assertEqual(len(model.extraction_calls), 1)
     self.assertEqual(self.store.catalog(), [])
 
 
-  def test_duplicate_records_do_not_create_more_files(self):
+  async def test_duplicate_records_do_not_create_more_files(self):
     """跨轮重复和同轮重复的正文都只保留一份。"""
     first = ToolCallingModel(
       responses=[AIMessage(content="好的。")],
       extraction_reply=json.dumps([CANDIDATE, CANDIDATE | {"name": "copy"}]),
     )
     history = [HumanMessage(content=QUERY)]
-    build_agent(first, CronScheduler()).invoke({"messages": history})
+    await build_agent(first, CronScheduler()).ainvoke({"messages": history})
     second = ToolCallingModel(
       responses=[AIMessage(content="[]"), AIMessage(content="知道了。")],
       extraction_reply=json.dumps([CANDIDATE | {
@@ -130,14 +127,14 @@ class MemoryExtractionTest(unittest.TestCase):
       }]),
     )
     history = [HumanMessage(content=QUERY)]
-    build_agent(second, CronScheduler()).invoke({"messages": history})
+    await build_agent(second, CronScheduler()).ainvoke({"messages": history})
     self.assertEqual([filename for filename, _ in self.store.catalog()], [
       "python_indent.md",
     ])
 
 
-  def test_bad_json_or_storage_error_does_not_hide_reply(self):
-    """记忆处理失败时照常返回父 Agent 的答复。"""
+  async def test_bad_json_or_storage_error_does_not_hide_reply(self):
+    """记忆处理失败时照常返回 Agent 的答复。"""
     for extraction_reply in ("不是 JSON", json.dumps([CANDIDATE])):
       with self.subTest(extraction_reply=extraction_reply):
         model = ToolCallingModel(
@@ -148,7 +145,8 @@ class MemoryExtractionTest(unittest.TestCase):
           patch.object(MemoryStore, "save", side_effect=OSError),
           self.assertLogs("lota.middleware.memory", level="WARNING"),
         ):
-          result = build_agent(model, CronScheduler()).invoke({"messages": [
+          agent = build_agent(model, CronScheduler())
+          result = await agent.ainvoke({"messages": [
             HumanMessage(content=QUERY),
           ]})
         self.assertEqual(result["messages"][-1].text, "照常回答")

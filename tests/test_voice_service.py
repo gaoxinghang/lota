@@ -1,5 +1,6 @@
 """离线验证语音后台的本机通信和清理行为。"""
 
+import asyncio
 import os
 import select
 import signal
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, patch
 from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
@@ -22,7 +23,7 @@ FAKE_SERVER = '''
 import os
 import sys
 from threading import Event
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from lota import main
 from lota.tools.cron import CronScheduler
 
@@ -94,7 +95,7 @@ def build_scheduler(path):
 if mode == "blocked_voice":
   main._receive = slow_receive
 
-agent = Mock(invoke=lambda state: state)
+agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
 main.speak = fake_speak
 with (
   patch.object(main, "build_agent", return_value=agent),
@@ -357,8 +358,9 @@ class VoiceTurnTest(unittest.TestCase):
     ])
     run_turn = build_run_turn(build_agent(model, CronScheduler()))
 
-    self.assertEqual(run_turn("读一下 demo.txt"), "读到了")
-    self.assertEqual(run_turn("刚才读到了什么？"), "是测试内容")
+    with asyncio.Runner() as runner:
+      self.assertEqual(runner.run(run_turn("读一下 demo.txt")), "读到了")
+      self.assertEqual(runner.run(run_turn("刚才读到了什么？")), "是测试内容")
     context = model.calls[-1]
     self.assertIn("你叫小蜜", context[0].text)
     self.assertIsInstance(context[3], ToolMessage)
@@ -369,14 +371,17 @@ class VoiceTurnTest(unittest.TestCase):
 
   def test_turn_or_playback_failure_does_not_stop_later_replies(self):
     """无论模型还是播放器失败，下一轮仍能播报。"""
-    run_turn = Mock(side_effect=[RuntimeError("模型错误"), "回复 2", "回复 3"])
+    run_turn = AsyncMock(
+      side_effect=[RuntimeError("模型错误"), "回复 2", "回复 3"],
+    )
     with (
       patch("lota.main.speak", side_effect=[OSError("声卡错误"), None])
       as speak,
       patch("builtins.print") as output,
+      asyncio.Runner() as runner,
     ):
       for message in ["第一条", "第二条", "第三条"]:
-        _reply(run_turn, message)
+        _reply(run_turn, message, runner)
 
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),

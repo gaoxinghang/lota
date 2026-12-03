@@ -1,4 +1,4 @@
-"""Shell 工具，执行权限由 Agent 中间件检查。"""
+"""在启动工作目录执行 Shell 命令。"""
 
 import subprocess
 from lota import workspace

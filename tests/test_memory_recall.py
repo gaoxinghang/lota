@@ -14,7 +14,7 @@ from lota.middleware.memory import MemoryRecord, MemoryStore, recall_memories
 from lota.tools.cron import CronScheduler
 
 
-class MemoryRecallTest(unittest.TestCase):
+class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
   """只在临时工作区保存记忆，不使用模型 API。"""
 
   def setUp(self):
@@ -125,41 +125,34 @@ class MemoryRecallTest(unittest.TestCase):
     self.assertEqual(result, [{"source": "b.md", "content": "保留"}])
 
 
-  def test_agent_recalls_before_compaction_without_exposing_state(self):
-    """直接调用 Agent 时先召回，摘要和返回状态都不带记忆。"""
+  async def test_agent_recalls_without_exposing_state(self):
+    """直接调用 Agent 时先召回，返回状态与历史都不带记忆。"""
     self.save("indent", "缩进偏好", "只记在背景：使用两个空格")
     model = ToolCallingModel(responses=[
       AIMessage(content="[0]"),
-      AIMessage(content="历史摘要"),
       AIMessage(content="本轮完成"),
     ])
     with patch.object(workspace, "WORKDIR", self.workdir):
       agent = build_agent(model, CronScheduler())
-      result = agent.invoke({"messages": [
+      result = await agent.ainvoke({"messages": [
         HumanMessage(content="旧问题"),
-        AIMessage(content="甲" * 60_000),
+        AIMessage(content="旧答复"),
         HumanMessage(content="看看缩进"),
       ]})
 
-    self.assertEqual(len(model.calls), 3)
+    self.assertEqual(len(model.calls), 2)
     self.assertIn("当前请求：\n看看缩进", model.calls[0][-1].text)
     self.assertNotIn("旧问题", model.calls[0][-1].text)
-    self.assertIn("事实摘要", model.calls[1][0].text)
-    self.assertNotIn("只记在背景", "\n".join(m.text for m in model.calls[1]))
-    self.assertIn("只记在背景", model.calls[2][0].text)
+    self.assertIn("只记在背景", model.calls[1][0].text)
     self.assertNotIn("recalled_memories", result)
     self.assertNotIn("只记在背景", "\n".join(m.text for m in result["messages"]))
 
 
-  def test_voice_recalls_once_per_turn_and_keeps_it_out_of_history(self):
-    """本轮父 Agent 每次都看到背景，子 Agent 和下轮看不到。"""
+  async def test_voice_recalls_once_per_turn_and_keeps_it_out_of_history(self):
+    """当前回合的每次模型调用都看到背景，下轮不继承。"""
     self.save("indent", "缩进偏好", "只记在背景：使用两个空格")
     model = ToolCallingModel(responses=[
       AIMessage(content="[0]"),
-      AIMessage(content="", tool_calls=[{
-        "name": "run_subagent", "args": {"prompt": "委派任务"}, "id": "sub",
-      }]),
-      AIMessage(content="子任务完成"),
       AIMessage(content="", tool_calls=[{
         "name": "glob", "args": {"pattern": "*.missing"}, "id": "glob",
       }]),
@@ -172,22 +165,20 @@ class MemoryRecallTest(unittest.TestCase):
       patch("builtins.print"),
     ):
       run_turn = build_run_turn(build_agent(model, CronScheduler()))
-      self.assertEqual(run_turn("看看缩进"), "首轮完成")
-      self.assertEqual(run_turn("另一题"), "次轮完成")
+      self.assertEqual(await run_turn("看看缩进"), "首轮完成")
+      self.assertEqual(await run_turn("另一题"), "次轮完成")
 
-    self.assertEqual(len(model.calls), 7)
-    for selector in (0, 5):
+    self.assertEqual(len(model.calls), 5)
+    for selector in (0, 3):
       self.assertIn("只返回编号", model.calls[selector][0].text)
-    for parent in (1, 3, 4):
-      system = model.calls[parent][0]
+    for step in (1, 2):
+      system = model.calls[step][0]
       self.assertIsInstance(system, SystemMessage)
       self.assertIn("你叫小蜜", system.text)
       self.assertIn("只记在背景", system.text)
       self.assertIn("以当前请求为准", system.text)
-    self.assertIn("你是子 Agent", model.calls[2][0].text)
-    for step in (2, 6):
-      self.assertNotIn("只记在背景", "\n".join(m.text for m in model.calls[step]))
-    self.assertNotIn("看看缩进", model.calls[5][-1].text)
+    self.assertNotIn("只记在背景", "\n".join(m.text for m in model.calls[4]))
+    self.assertNotIn("看看缩进", model.calls[3][-1].text)
     self.assertEqual(
-      [m.text for m in model.calls[6][-2:]], ["首轮完成", "另一题"],
+      [m.text for m in model.calls[4][-2:]], ["首轮完成", "另一题"],
     )

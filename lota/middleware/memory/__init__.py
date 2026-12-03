@@ -1,4 +1,4 @@
-"""工作区记忆以及父 Agent 的记忆中间件。"""
+"""工作区记忆以及 Agent 的记忆中间件。"""
 
 from .middleware import MemoryMiddleware
 from .recall import recall_memories

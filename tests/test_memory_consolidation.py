@@ -23,7 +23,7 @@ NEW_RECORD = {
 }
 
 
-class MemoryConsolidationTest(unittest.TestCase):
+class MemoryConsolidationTest(unittest.IsolatedAsyncioTestCase):
   """验证整理只在符合条件时更新临时工作区。"""
 
   def setUp(self):
@@ -52,7 +52,7 @@ class MemoryConsolidationTest(unittest.TestCase):
     return {path.name: path.read_bytes() for path in self.root.iterdir()}
 
 
-  def test_new_record_at_threshold_triggers_consolidation(self):
+  async def test_new_record_at_threshold_triggers_consolidation(self):
     """第十条保存后，整理合并同义项并重建可召回的索引。"""
     originals = self.seed(8)
     self.store.save(MemoryRecord(
@@ -68,7 +68,7 @@ class MemoryConsolidationTest(unittest.TestCase):
         "scope": "persistent", "evidence": QUERY,
       }]),
     )
-    result = build_agent(model, CronScheduler()).invoke({"messages": [
+    result = await build_agent(model, CronScheduler()).ainvoke({"messages": [
       HumanMessage(content=QUERY),
     ]})
     self.assertEqual(result["messages"][-1].text, "好的。")
@@ -85,11 +85,11 @@ class MemoryConsolidationTest(unittest.TestCase):
       AIMessage(content=selected), AIMessage(content="两个空格。"),
     ])
     history = [HumanMessage(content="缩进？")]
-    build_agent(model, CronScheduler()).invoke({"messages": history})
+    await build_agent(model, CronScheduler()).ainvoke({"messages": history})
     self.assertIn(QUERY, model.calls[-1][0].text)
 
 
-  def test_no_new_record_or_below_threshold_skips_model(self):
+  async def test_no_new_record_or_below_threshold_skips_model(self):
     """不足十条或只有重复候选时都不请求整理模型。"""
     self.seed(8)
     for name in ("python_indent", "another_indent"):
@@ -100,7 +100,7 @@ class MemoryConsolidationTest(unittest.TestCase):
         }]),
       )
       history = [HumanMessage(content=QUERY)]
-      build_agent(model, CronScheduler()).invoke({"messages": history})
+      await build_agent(model, CronScheduler()).ainvoke({"messages": history})
       self.assertEqual(len(model.calls), 2)
       if name == "python_indent":
         self.assertEqual(len(self.store.catalog()), 9)

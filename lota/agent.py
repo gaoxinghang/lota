@@ -5,30 +5,27 @@ from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
-from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
-from lota.middleware.permission import permission_middleware
-from lota.middleware.tool_logging import tool_logging
+from lota.middleware.tool_logging import build_tool_logging
 from lota.tools.cron import CronScheduler
 from lota.tools.files import edit_file, glob, read_file, write_file
 from lota.tools.search import web_search
 from lota.tools.shell import bash
 from lota.tools.skills import SkillLoader
-from lota.tools.subagent import build_subagent_tool
 from lota.tools.weather import get_weather
 
 
 def build_agent(
   model: BaseChatModel, cron_scheduler: CronScheduler,
 ) -> CompiledStateGraph:
-  """创建供同步调用的 Agent，保持工具按请求顺序执行。
+  """创建供异步调用的 Agent，保持工具按请求顺序执行。
 
   Args:
       model: 尚未绑定工具的聊天模型。
       cron_scheduler: 语音服务共用的定时计划存储。
 
   Returns:
-      带权限检查和按需技能加载的 Agent，使用 invoke 调用。
+      带按需技能加载的 Agent，使用 ainvoke 调用。
   """
   skill_loader = SkillLoader(workspace.WORKDIR)
 
@@ -55,15 +52,12 @@ def build_agent(
       get_weather,
       web_search,
       skill_loader.load_skill,
-      build_subagent_tool(model),
       cron_scheduler.schedule_cron,
       cron_scheduler.list_crons,
       cron_scheduler.cancel_cron,
     ],
     middleware=[
-      tool_logging,
-      permission_middleware,
-      build_context_compact(model),
+      build_tool_logging(),
       MemoryMiddleware(model, workspace.WORKDIR),
     ],
   ).with_config(

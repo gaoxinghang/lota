@@ -30,7 +30,7 @@ def extract_memories(
   Args:
       model: 不带工具的聊天模型。
       query: 本轮用户原始输入。
-      reply: 父 Agent 的最终答案，仅供参考。
+      reply: Agent 的最终答案，仅供参考。
 
   Returns:
       通过校验的候选；模型或解析失败时返回空列表。

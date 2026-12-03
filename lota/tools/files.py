@@ -5,7 +5,7 @@ from lota import workspace
 
 
 def read_file(path: str, limit: int | None = None) -> str:
-  """读取 UTF-8 文本文件，可限制返回行数；调用方负责权限检查。
+  """读取 UTF-8 文本文件，可限制返回行数。
 
   Args:
       path: 要读取的文件路径。
@@ -30,7 +30,7 @@ def read_file(path: str, limit: int | None = None) -> str:
 
 
 def write_file(path: str, content: str) -> str:
-  """写入 UTF-8 文本，覆盖文件并创建父目录；调用方负责权限检查。
+  """写入 UTF-8 文本，覆盖文件并创建父目录。
 
   Args:
       path: 要写入的文件路径。
@@ -50,7 +50,7 @@ def write_file(path: str, content: str) -> str:
 
 
 def edit_file(path: str, old_text: str, new_text: str) -> str:
-  """精确替换 UTF-8 文件的第一处匹配文本；调用方负责权限检查。
+  """精确替换 UTF-8 文件的第一处匹配文本。
 
   Args:
       path: 要编辑的文件路径。
@@ -79,7 +79,7 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
 
 
 def glob(pattern: str) -> str:
-  """查找匹配 Glob 模式的路径，支持 ** 递归；调用方负责权限检查。
+  """查找匹配 Glob 模式的路径，支持 ** 递归。
 
   Args:
       pattern: 相对于工作目录或绝对路径的模式，例如 **/*.py。

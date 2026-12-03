@@ -1,6 +1,7 @@
 """使用真实 Agent 和预设模型回复验证分发，不请求外部 API。"""
 
 import unittest
+from asyncio import sleep
 from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,11 +12,10 @@ from langchain_core.messages import (
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.middleware.permission import permission_middleware
 from lota.tools.cron import CronScheduler
 
 
-class AgentTest(unittest.TestCase):
+class AgentTest(unittest.IsolatedAsyncioTestCase):
   """验证停止条件、串行执行、错误回传和跨轮历史。"""
 
   def setUp(self):
@@ -29,7 +29,7 @@ class AgentTest(unittest.TestCase):
     ))
 
 
-  def run_agent(self, model, history):
+  async def run_agent(self, model, history):
     """运行真实 Agent 并返回完整历史。
 
     Args:
@@ -39,45 +39,31 @@ class AgentTest(unittest.TestCase):
     Returns:
         包含模型回复和工具结果的消息列表。
     """
-    result = build_agent(model, CronScheduler()).invoke({"messages": history})
+    agent = build_agent(model, CronScheduler())
+    result = await agent.ainvoke({"messages": history})
     return result["messages"]
 
 
   def test_registered_tools(self):
-    """检查工具注册、同步 Bash 参数和父 Agent 的提示词。"""
+    """检查工具注册、同步 Bash 参数和 Agent 的提示词。"""
     model = ToolCallingModel(responses=[AIMessage(content="done")])
-    with (
-      patch("lota.tools.subagent.create_agent") as create_child,
-      patch("lota.agent.create_agent") as create_parent,
-    ):
+    with patch("lota.agent.create_agent") as create:
       build_agent(model, CronScheduler())
-    create_child.assert_called_once()
-    create_parent.assert_called_once()
-    child_call, parent_call = create_child.call_args, create_parent.call_args
-    child_tools, parent_tools = (
-      [item.__name__ for item in call.kwargs["tools"]]
-      for call in (child_call, parent_call)
-    )
-    self.assertEqual(
-      child_tools, ["bash", "read_file", "write_file", "edit_file", "glob"],
-    )
-    self.assertEqual(child_call.kwargs["middleware"], [permission_middleware])
-    child_bash, parent_bash = (
-      call.kwargs["tools"][0] for call in (child_call, parent_call)
-    )
-    self.assertIs(child_bash, parent_bash)
-    self.assertEqual(set(signature(parent_bash).parameters), {"command"})
-    self.assertEqual(parent_tools, [
-      *child_tools, "get_weather", "web_search", "load_skill", "run_subagent",
-      "schedule_cron", "list_crons", "cancel_cron",
+
+    create.assert_called_once()
+    tools = create.call_args.kwargs["tools"]
+    self.assertEqual(set(signature(tools[0]).parameters), {"command"})
+    self.assertEqual([tool.__name__ for tool in tools], [
+      "bash", "read_file", "write_file", "edit_file", "glob", "get_weather",
+      "web_search", "load_skill", "schedule_cron", "list_crons", "cancel_cron",
     ])
-    prompt = parent_call.kwargs["system_prompt"]
+    prompt = create.call_args.kwargs["system_prompt"]
     self.assertNotIn("可用工具：", prompt)
     self.assertIn("到点会把定时计划的提示词当作用户消息执行。", prompt)
 
 
-  def test_cron_methods_work_as_tools(self):
-    """父 Agent 可直接调用同一个调度器的创建和查看方法。"""
+  async def test_cron_methods_work_as_tools(self):
+    """Agent 可直接调用同一个调度器的创建和查看方法。"""
     request = AIMessage(content="", tool_calls=[
       {
         "name": "schedule_cron",
@@ -87,7 +73,7 @@ class AgentTest(unittest.TestCase):
       {"name": "list_crons", "args": {}, "id": "list"},
     ])
     model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    messages = self.run_agent(model, [])
+    messages = await self.run_agent(model, [])
     scheduled, listed = [
       message for message in messages if isinstance(message, ToolMessage)
     ]
@@ -109,7 +95,7 @@ class AgentTest(unittest.TestCase):
     return content
 
 
-  def test_skill_catalog_and_results(self):
+  async def test_skill_catalog_and_results(self):
     """首轮只发目录，工具加载正文，路径形状的名称按未知技能处理。"""
     content = self.write_review_skill()
     request = AIMessage(content="", tool_calls=[
@@ -125,7 +111,7 @@ class AgentTest(unittest.TestCase):
       },
     ])
     model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    messages = self.run_agent(model, [HumanMessage(content="审查")])
+    messages = await self.run_agent(model, [HumanMessage(content="审查")])
 
     system = model.calls[0][0]
     self.assertIn("- review: 审查代码", system.text)
@@ -143,89 +129,11 @@ class AgentTest(unittest.TestCase):
     self.assertNotIn("# 审查正文", unknown.text)
 
 
-  def test_subagent_does_not_receive_skill_catalog(self):
-    """只有父 Agent 收到技能目录，子 Agent 只收到委派消息。"""
-    self.write_review_skill()
-    model = ToolCallingModel(responses=[
-      AIMessage(content="", tool_calls=[{
-        "name": "run_subagent",
-        "args": {"prompt": "审查代码"},
-        "id": "sub-1",
-      }]),
-      AIMessage(content="子任务结论"),
-      AIMessage(content="done"),
-    ])
-    messages = self.run_agent(model, [HumanMessage(content="委派审查")])
-
-    system, prompt = model.calls[1]
-    self.assertIn("- review: 审查代码", model.calls[0][0].text)
-    self.assertNotIn("- review: 审查代码", system.text)
-    self.assertNotIn("load_skill", system.text)
-    self.assertIsInstance(prompt, HumanMessage)
-    self.assertEqual(prompt.content, "审查代码")
-    results = [item for item in messages if isinstance(item, ToolMessage)]
-    self.assertEqual(
-      [(item.name, item.tool_call_id, item.content) for item in results],
-      [("run_subagent", "sub-1", "子任务结论")],
-    )
-
-
-  def test_subagent_isolates_messages_and_checks_permission(self):
-    """子 Agent 可写入工作区，拒绝越界读取，只返回结论。"""
-    outside = Path(self.enterContext(TemporaryDirectory())).resolve()
-    target = outside / "demo.txt"
-    target.write_text("outside", encoding="utf-8")
-    model = ToolCallingModel(responses=[
-      AIMessage(content="", tool_calls=[{
-        "name": "run_subagent",
-        "args": {"prompt": "调查文件"},
-        "id": "sub-1",
-      }]),
-      AIMessage(content="", tool_calls=[
-        {
-          "name": "write_file",
-          "args": {"path": "sub.txt", "content": "子任务"},
-          "id": "write-1",
-        },
-        {
-          "name": "read_file",
-          "args": {"path": str(target)},
-          "id": "read-1",
-        },
-      ]),
-      AIMessage(content="无法读取"),
-      AIMessage(content="父 Agent 结束"),
-    ])
-    messages = self.run_agent(model, [HumanMessage(content="父任务")])
-    self.assertEqual(
-      (self.workspace / "sub.txt").read_text(encoding="utf-8"), "子任务"
-    )
-    child_prompt, = model.calls[1][1:]
-    self.assertIsInstance(child_prompt, HumanMessage)
-    self.assertEqual(child_prompt.content, "调查文件")
-    self.assertIsInstance(model.calls[2][-1], ToolMessage)
-    self.assertEqual(model.calls[2][-1].content, "Permission denied.")
-    results = [item for item in messages if isinstance(item, ToolMessage)]
-    self.assertEqual(
-      [(item.name, item.tool_call_id, item.content) for item in results],
-      [("run_subagent", "sub-1", "无法读取")],
-    )
-    self.assertEqual(messages[-1].content, "父 Agent 结束")
-
-    output = [entry.args[0] for entry in self.print_log.call_args_list]
-    self.assertEqual(output, [
-      "\033[33m> run_subagent\033[0m",
-      "\033[32m   Args: {'prompt': '调查文件'}\033[0m",
-      "\n[blocked] Access outside workspace",
-      "\033[90m无法读取\033[0m",
-    ])
-
-
-  def test_no_tool_calls(self):
+  async def test_no_tool_calls(self):
     """没有工具调用时直接结束，系统提示仅发给模型，不进入历史。"""
     model = ToolCallingModel(responses=[AIMessage(content="done")])
     history = [HumanMessage(content="hi")]
-    messages = self.run_agent(model, history)
+    messages = await self.run_agent(model, history)
     self.assertEqual(messages[:-1], history)
     self.assertEqual(messages[-1].content, "done")
     self.assertEqual(len(model.calls), 1)
@@ -235,7 +143,7 @@ class AgentTest(unittest.TestCase):
     self.assertEqual(conversation, history)
 
 
-  def test_dispatch_order_and_result_ids(self):
+  async def test_dispatch_order_and_result_ids(self):
     """同批写入和读取按顺序执行，并用调用 ID 配对结果。"""
     request = AIMessage(content="", tool_calls=[
       {
@@ -248,7 +156,8 @@ class AgentTest(unittest.TestCase):
       },
     ])
     model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    messages = self.run_agent(model, [HumanMessage(content="write then read")])
+    history = [HumanMessage(content="write then read")]
+    messages = await self.run_agent(model, history)
     results = [item for item in messages if isinstance(item, ToolMessage)]
     self.assertEqual(
       [(item.name, item.tool_call_id, item.content) for item in results],
@@ -262,7 +171,55 @@ class AgentTest(unittest.TestCase):
     self.assertEqual(model.calls[-1][1:], messages[:-1])
 
 
-  def test_multiple_tool_rounds(self):
+  async def test_tool_log_previews_result_without_truncating_it(self):
+    """工具日志记录参数和预览，给模型的结果仍然完整。"""
+    content = "你" * 201
+    (self.workspace / "demo.txt").write_text(content, encoding="utf-8")
+    args = {"path": "demo.txt"}
+    request = AIMessage(content="", tool_calls=[
+      {"name": "read_file", "args": args, "id": "read"},
+    ])
+    model = ToolCallingModel(responses=[request, AIMessage(content="done")])
+    messages = await self.run_agent(model, [])
+
+    self.assertEqual(messages[1].text, content)
+    self.assertEqual([call.args[0] for call in self.print_log.call_args_list], [
+      "\033[33m> read_file\033[0m",
+      f"\033[32m   Args: {args!r}\033[0m",
+      f"\033[90m{content[:200]}\033[0m",
+    ])
+
+
+  async def test_awaits_each_async_tool_before_starting_the_next(self):
+    """同批次的异步工具也要等上一个完成才开始。"""
+    events = []
+
+    async def web_search(query: str) -> str:
+      """返回预设结果，并让出事件循环。"""
+      events.append((query, "start"))
+      await sleep(0)
+      events.append((query, "end"))
+      return query
+
+    request = AIMessage(content="", tool_calls=[
+      {"name": "web_search", "args": {"query": query}, "id": query}
+      for query in ("first", "second")
+    ])
+    model = ToolCallingModel(responses=[request, AIMessage(content="done")])
+    with patch("lota.agent.web_search", web_search):
+      messages = await self.run_agent(model, [])
+
+    self.assertEqual(events, [
+      ("first", "start"), ("first", "end"),
+      ("second", "start"), ("second", "end"),
+    ])
+    self.assertEqual(
+      [item.text for item in messages if isinstance(item, ToolMessage)],
+      ["first", "second"],
+    )
+
+
+  async def test_multiple_tool_rounds(self):
     """模型可连续请求多轮工具，直到返回无工具调用的回复。"""
     model = ToolCallingModel(responses=[
       AIMessage(content="", tool_calls=[{
@@ -280,14 +237,15 @@ class AgentTest(unittest.TestCase):
       }]),
       AIMessage(content="done"),
     ])
-    messages = self.run_agent(model, [HumanMessage(content="write then read")])
+    history = [HumanMessage(content="write then read")]
+    messages = await self.run_agent(model, history)
     self.assertEqual(len(model.calls), 4)
     self.assertEqual(model.calls[-1][1:], messages[:-1])
     self.assertEqual(messages[-2].content, "demo.txt")
     self.assertEqual(messages[-1].content, "done")
 
 
-  def test_bash_os_error_returns_to_model(self):
+  async def test_bash_os_error_returns_to_model(self):
     """Shell 操作系统错误回传模型，不终止 Agent。"""
     request = AIMessage(content="", tool_calls=[
       {"name": "bash", "args": {"command": "echo hello"}, "id": "bash-1"},
@@ -296,7 +254,7 @@ class AgentTest(unittest.TestCase):
     with patch(
       "lota.tools.shell.subprocess.run", side_effect=OSError("failed")
     ):
-      messages = self.run_agent(model, [])
+      messages = await self.run_agent(model, [])
     result = messages[1]
     self.assertIsInstance(result, ToolMessage)
     self.assertEqual(result.content, "Error: failed")
@@ -305,7 +263,7 @@ class AgentTest(unittest.TestCase):
     self.assertEqual(len(model.calls), 2)
 
 
-  def test_tool_errors_return_to_model(self):
+  async def test_tool_errors_return_to_model(self):
     """未知工具、参数错误和文件错误不打断同批后续调用。"""
     request = AIMessage(content="", tool_calls=[
       {"name": "unknown", "args": {}, "id": "unknown-1"},
@@ -316,21 +274,19 @@ class AgentTest(unittest.TestCase):
     model = ToolCallingModel(responses=[
       request, AIMessage(content="try again"),
     ])
-    messages = self.run_agent(model, [])
+    messages = await self.run_agent(model, [])
     results = [item for item in messages if isinstance(item, ToolMessage)]
     self.assertEqual(
       [item.tool_call_id for item in results],
       ["unknown-1", "invalid-1", "read-1", "glob-1"],
     )
-    self.assertEqual(results[0].content, "Error: Unknown tool: unknown")
-    self.assertTrue(all(
-      item.content.startswith("Error:") for item in results[:3]
-    ))
+    self.assertTrue(all(item.status == "error" for item in results[:3]))
+    self.assertIn("unknown is not a valid tool", results[0].text)
     self.assertEqual(results[-1].content, "(no matches)")
     self.assertEqual(len(model.calls), 2)
 
 
-  def test_tool_value_error_returns_to_model(self):
+  async def test_tool_value_error_returns_to_model(self):
     """工具内部的业务参数错误仍以原来的 Error 格式回传。"""
     request = AIMessage(content="", tool_calls=[
       {
@@ -339,13 +295,13 @@ class AgentTest(unittest.TestCase):
       },
     ])
     model = ToolCallingModel(responses=[request, AIMessage(content="done")])
-    messages = self.run_agent(model, [])
+    messages = await self.run_agent(model, [])
     self.assertEqual(
       messages[1].content, "Error: limit must be a positive integer"
     )
 
 
-  def test_unhandled_error_propagates(self):
+  async def test_unhandled_error_propagates(self):
     """不扩大原有异常捕获范围，意外异常仍向调用方抛出。"""
     request = AIMessage(content="", tool_calls=[
       {"name": "bash", "args": {"command": "echo hello"}, "id": "bash-1"},
@@ -355,4 +311,4 @@ class AgentTest(unittest.TestCase):
       "lota.tools.shell.subprocess.run", side_effect=RuntimeError("bug")
     ):
       with self.assertRaisesRegex(RuntimeError, "bug"):
-        self.run_agent(model, [])
+        await self.run_agent(model, [])
