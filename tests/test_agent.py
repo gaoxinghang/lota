@@ -280,8 +280,8 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
       [item.tool_call_id for item in results],
       ["unknown-1", "invalid-1", "read-1", "glob-1"],
     )
+    self.assertEqual(results[0].content, "Error: Unknown tool: unknown")
     self.assertTrue(all(item.status == "error" for item in results[:3]))
-    self.assertIn("unknown is not a valid tool", results[0].text)
     self.assertEqual(results[-1].content, "(no matches)")
     self.assertEqual(len(model.calls), 2)
 

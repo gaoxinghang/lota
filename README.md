@@ -3,7 +3,7 @@
 基于 LangChain 的语音助手，支持工具调用、MCP、按需技能加载、跨会话记忆和定时计划。
 
 模型决定是否调用工具，`create_agent` 负责分发工具并回传结果；
-没有工具调用就结束本轮。工具日志通过 `wrap_tool_call` 中间件接入。
+没有工具调用就结束本轮。工具日志和权限检查通过 `wrap_tool_call` 中间件接入。
 
 ## 文件结构
 
@@ -11,7 +11,7 @@
 - `lota/tools/`：Shell（`shell.py`）、文件（`files.py`）、
   技能（`skills.py`）、定时计划（`cron.py`）、天气（`weather.py`）
   和联网搜索（`search.py`）。`mcp.py` 负责发现和接入 MCP 工具。
-- `lota/middleware/`：工具日志、四步上下文压缩和长期记忆。
+- `lota/middleware/`：工具日志、权限检查、四步上下文压缩和长期记忆。
 - `lota/workspace.py`：保存启动时的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
 - `lota/agent.py`：通过 `create_agent` 注册工具和中间件，配置串行执行。
@@ -109,7 +109,8 @@ EOF
 
 - `init_chat_model(...)`：创建模型，保留现有连接配置。
 - `create_agent(...)`：绑定工具，管理模型调用、工具分发及结果配对。
-- `wrap_tool_call`：按顺序执行工具，打印工具名、参数和结果预览。
+- `wrap_tool_call`：按顺序执行工具，打印工具名、参数和结果预览；
+  权限中间件校验参数，拒绝命中规则的调用并回传错误。
 - `await agent.ainvoke({"messages": history})`：运行一轮并返回消息历史。
 
 中文系统提示词由 `create_agent(system_prompt=...)` 配置，不存入对话历史。
@@ -182,6 +183,22 @@ cp -n mcp.example.json ~/.config/lota/mcp.json
 **Playwright 会复用当前登录状态。** 示例开放导航和基本页面操作，
 调用不会要求二次确认，定时任务也可以调用。页面内容可能进入终端日志和模型请求；
 不要用它处理敏感页面，或在用完后从配置中移除 Playwright。
+
+## 权限管线（s03）
+
+日志中间件先打印工具名和完整参数，权限中间件再做 Schema 校验和规则检查。硬拒绝列表沿用原章：
+`rm -rf /`、`sudo`、`shutdown`、`reboot`、`mkfs`、`dd if=`、`> /dev/sda`。
+
+另外，这些情况也会直接拒绝：
+
+- `read_file`、`write_file`、`edit_file` 的目标解析后位于工作目录外，
+  包括相对越界、绝对越界和指向外部的符号链接。
+- `glob` 的模式路径解析后位于工作目录外，例如 `../outside/*.py`。
+- Shell 命令匹配 `rm` / `del` 命令位置规则（不区分大小写），
+  或包含原章的 `rm `、`> /etc/`、`chmod 777` 子串。
+
+没有命中规则则直接执行。拒绝时回传 `Permission denied.`，仍使用原调用 ID
+配对，不影响同批后续工具调用。调用底层工具函数不会经过 Agent 的权限检查。
 
 ## 技能加载（s07）
 
@@ -301,8 +318,9 @@ Agent 可以用 `schedule_cron`、`list_crons`、`cancel_cron` 登记、查看�
 - Shell 命令超时为 120 秒，回传输出最多 50000 字符。
   文件读取工具默认不截断；终端日志只显示前 200 字符。
 - 上下文压缩按字符估算，不是模型 token 上限；不保证剩余消息一定能放进上下文。
-- 没有沙箱。文件与 Shell 工具以启动用户的系统权限运行，不限制在工作目录内。
-  Agent 的框架步数上限为 `sys.maxsize`，避免默认上限提前结束任务。
+- 权限规则是教学示例，不是完整的 Shell 解析器，会有误判和漏判；命令子串
+  黑名单可以绕过，不构成可靠的命令安全检查。Bash 不受文件路径规则限制。
+- 没有沙箱；Agent 的框架步数上限为 `sys.maxsize`，避免默认上限提前结束任务。
 
 **程序会执行模型生成的 Shell 命令。请在隔离的测试环境中运行，
 不要授予敏感文件或凭据的访问权限。**
