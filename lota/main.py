@@ -7,7 +7,7 @@ import socket
 import stat
 import sys
 from collections.abc import Callable, Coroutine
-from contextlib import redirect_stdout
+from contextlib import AsyncExitStack, redirect_stdout
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -20,6 +20,7 @@ from lota import workspace
 from lota.agent import build_agent
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
+from lota.tools.mcp import MCP_CONFIG_PATH, load_tools
 from lota.voice import speak
 
 
@@ -57,11 +58,11 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   return run_turn
 
 
-def _reply(run_turn: RunTurn, message: str, runner: asyncio.Runner) -> None:
+async def _reply(run_turn: RunTurn, message: str) -> None:
   """完成异步回合后同步播报；本轮失败不影响下一条。"""
   print(f"\n[输入] {message}\n", flush=True)
   try:
-    reply = runner.run(run_turn(message))
+    reply = await run_turn(message)
   except Exception as exc:
     print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
     return
@@ -125,7 +126,7 @@ def _collect_cron(
     stop.wait(CRON_POLL_SECONDS)
 
 
-def _serve(path: Path) -> None:
+async def _serve(path: Path) -> None:
   """接收语音消息，按入队顺序完成对话和播报。"""
   path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -141,15 +142,17 @@ def _serve(path: Path) -> None:
         raise FileExistsError(f"路径已被其他文件占用：{path}")
       path.unlink()
 
-    scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
-    agent = build_agent(build_model(), scheduler)
-    run_turn = build_run_turn(agent)
-    messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)
-    stop = Event()
-    with (
-      asyncio.Runner() as runner,
-      socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
-    ):
+    async with AsyncExitStack() as sessions:
+      scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
+      model = build_model()
+      mcp_tools = await load_tools(MCP_CONFIG_PATH, sessions)
+      agent = build_agent(model, scheduler, mcp_tools)
+      run_turn = build_run_turn(agent)
+      messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)
+      stop = Event()
+      listener = sessions.enter_context(
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
+      )
       listener.bind(str(path))
       try:
         listener.listen()
@@ -172,10 +175,12 @@ def _serve(path: Path) -> None:
           print("语音后台已就绪，按 Ctrl-C 停止。", flush=True)
           while all(worker.is_alive() for worker in workers):
             try:
-              message = messages.get(timeout=TIMEOUT_SECONDS)
+              message = await asyncio.to_thread(
+                messages.get, timeout=TIMEOUT_SECONDS,
+              )
             except Empty:
               continue
-            _reply(run_turn, message, runner)
+            await _reply(run_turn, message)
           raise RuntimeError("语音接收或定时检查线程已停止")
         finally:
           stop.set()
@@ -218,7 +223,7 @@ def forward_transcription() -> None:
 def main() -> None:
   """启动语音服务，直到收到 Ctrl-C 或发生启动错误。"""
   try:
-    _serve(SOCKET_PATH)
+    asyncio.run(_serve(SOCKET_PATH))
   except KeyboardInterrupt:
     return
   except (OSError, RuntimeError, ValueError) as exc:

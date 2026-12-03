@@ -1,6 +1,5 @@
 """离线验证语音后台的本机通信和清理行为。"""
 
-import asyncio
 import os
 import select
 import signal
@@ -334,7 +333,7 @@ class VoiceServiceTest(unittest.TestCase):
       self.assertEqual(self._read_line(server.stderr), "播报：接收期间到期")
 
 
-class VoiceTurnTest(unittest.TestCase):
+class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
   """离线验证语音 Agent 的工具、历史和播报。"""
 
   def setUp(self):
@@ -346,7 +345,7 @@ class VoiceTurnTest(unittest.TestCase):
     self.enterContext(patch("builtins.print"))
 
 
-  def test_voice_turn_uses_agent_tools_and_keeps_history(self):
+  async def test_voice_turn_uses_agent_tools_and_keeps_history(self):
     """执行真实的工作区文件工具，并把结果保留到下一轮。"""
     (self.workdir / "demo.txt").write_text("测试内容", encoding="utf-8")
     model = ToolCallingModel(responses=[
@@ -358,9 +357,8 @@ class VoiceTurnTest(unittest.TestCase):
     ])
     run_turn = build_run_turn(build_agent(model, CronScheduler()))
 
-    with asyncio.Runner() as runner:
-      self.assertEqual(runner.run(run_turn("读一下 demo.txt")), "读到了")
-      self.assertEqual(runner.run(run_turn("刚才读到了什么？")), "是测试内容")
+    self.assertEqual(await run_turn("读一下 demo.txt"), "读到了")
+    self.assertEqual(await run_turn("刚才读到了什么？"), "是测试内容")
     context = model.calls[-1]
     self.assertIn("你叫小蜜", context[0].text)
     self.assertIsInstance(context[3], ToolMessage)
@@ -369,7 +367,7 @@ class VoiceTurnTest(unittest.TestCase):
     self.assertEqual(context[-1].text, "刚才读到了什么？")
 
 
-  def test_turn_or_playback_failure_does_not_stop_later_replies(self):
+  async def test_turn_or_playback_failure_does_not_stop_later_replies(self):
     """无论模型还是播放器失败，下一轮仍能播报。"""
     run_turn = AsyncMock(
       side_effect=[RuntimeError("模型错误"), "回复 2", "回复 3"],
@@ -378,10 +376,9 @@ class VoiceTurnTest(unittest.TestCase):
       patch("lota.main.speak", side_effect=[OSError("声卡错误"), None])
       as speak,
       patch("builtins.print") as output,
-      asyncio.Runner() as runner,
     ):
       for message in ["第一条", "第二条", "第三条"]:
-        _reply(run_turn, message, runner)
+        await _reply(run_turn, message)
 
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),

@@ -2,6 +2,7 @@
 # 依赖
 ##################################################
 langchain>=1.0,<2.0
+langchain-mcp-adapters>=0.2.2,<0.3
 langchain-openai>=1.0,<2.0
 python-dotenv>=1.0,<2.0
 PyYAML>=6.0,<7.0

@@ -1,6 +1,6 @@
 # lota
 
-基于 LangChain 的语音助手，支持工具调用、按需技能加载、跨会话记忆和定时计划。
+基于 LangChain 的语音助手，支持工具调用、MCP、按需技能加载、跨会话记忆和定时计划。
 
 模型决定是否调用工具，`create_agent` 负责分发工具并回传结果；
 没有工具调用就结束本轮。工具日志通过 `wrap_tool_call` 中间件接入。
@@ -10,7 +10,7 @@
 - `lota/model.py`：读取配置，通过 `init_chat_model` 创建模型。
 - `lota/tools/`：Shell（`shell.py`）、文件（`files.py`）、
   技能（`skills.py`）、定时计划（`cron.py`）、天气（`weather.py`）
-  和联网搜索（`search.py`）。
+  和联网搜索（`search.py`）。`mcp.py` 负责发现和接入 MCP 工具。
 - `lota/middleware/`：工具日志和长期记忆。
 - `lota/workspace.py`：保存启动时的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
@@ -29,7 +29,7 @@ python -m pip install -e .
 cp .env.example .env
 ```
 
-项目仅使用 OpenAI 协议，支持 OpenAI 官方及兼容服务。
+聊天模型使用 OpenAI 协议，支持 OpenAI 官方及兼容服务。
 `requirements.txt` 已包含 `langchain-openai`，无需另行安装集成包。
 
 然后填写 `.env`：
@@ -148,6 +148,41 @@ EOF
 `lota/agent.py` 中 `create_agent` 的 `tools` 列表。框架用函数名作为工具名，
 根据签名和类型标注生成参数定义，用文档字符串提供说明，不需要手写 JSON Schema。
 
+## MCP 工具
+
+Lota 启动时读取 `~/.config/lota/mcp.json`，文件不存在就不启用 MCP。
+`mcpServers` 下可配置多个服务；每项的 `tools` 只列出要提供给模型的工具原名。
+注册后的名称形如 `mcp_playwright_browser_snapshot`。同一个服务的会话跨回合
+保留，退出时关闭；启动时连不上某个服务会记录警告，不影响其他服务和内置工具。
+修改配置后需重启。
+
+- 本地服务用 `transport: "stdio"`、`command`、`args`，可选 `env`。
+- 远程服务用 `transport: "streamable_http"`、`url`，可选 `headers`。
+- `env` 和 `headers` 的值可写 `${变量名}`；缺少对应环境变量时跳过该服务。
+  不要把密钥直接写进配置，只运行可信的 MCP 服务。
+
+### Playwright：连接现有 Chrome
+
+先确认 Node.js 20+ 可用、Chrome 正在运行，且当前个人资料已安装并启用
+Playwright MCP Bridge 扩展。启动 Lota 的终端需要继承
+`PLAYWRIGHT_MCP_EXTENSION_TOKEN`，不用复制到 JSON 文件。
+
+在项目目录中安装更新后的依赖，并把 [配置示例](mcp.example.json) 复制到用户目录：
+
+```sh
+python -m pip install -e .
+mkdir -p ~/.config/lota
+cp -n mcp.example.json ~/.config/lota/mcp.json
+```
+
+如果已有配置，`cp -n` 不会覆盖；把示例里的 `playwright` 项合并到现有
+`mcpServers` 即可。重启 Lota 后可以说「用 Playwright 打开 example.com，
+告诉我页面标题」。示例使用 `--extension` 连接当前 Chrome，不另开独立浏览器。
+
+**Playwright 会复用当前登录状态。** 示例开放导航和基本页面操作，
+调用不会要求二次确认，定时任务也可以调用。页面内容可能进入终端日志和模型请求；
+不要用它处理敏感页面，或在用完后从配置中移除 Playwright。
+
 ## 技能加载（s07）
 
 在工作区的 `skills/<技能目录>/SKILL.md` 放置 UTF-8 Markdown，
@@ -235,6 +270,7 @@ Agent 可以用 `schedule_cron`、`list_crons`、`cancel_cron` 登记、查看�
 使用标准库 `unittest`，不调用模型 API；文件操作只在临时目录中进行。
 测试模拟 Shell 执行。Agent 集成测试覆盖同批工具顺序、参数校验和错误回传、
 结果配对、跨轮历史、技能按需加载，以及定时计划的创建和查看。
+MCP 测试使用本地替身服务器验证工具发现、调用和跨回合会话，不连接实际浏览器。
 语音服务测试模拟 Handy 和播报，检查转写转发、消息顺序和后台故障处理。
 Cron 单元测试使用固定时间验证五字段匹配、同一分钟去重和取消，不依赖真实时钟。
 
