@@ -274,11 +274,9 @@ class VoiceServiceTest(unittest.TestCase):
     output, playback = server.communicate(input="\n", timeout=5)
     messages = ["暂停播报", *queued]
     self.assertEqual(
-      output.splitlines(),
-      [
-        line for message in messages
-        for line in (f"[输入] {message}", f"[lota] {message}")
-      ],
+      output,
+      "".join(f"\n[输入] {message}\n\n\n[lota] {message}\n\n"
+              for message in messages),
     )
     self.assertEqual(
       playback.splitlines(), [f"播报：{message}" for message in messages],
@@ -383,7 +381,7 @@ class VoiceTurnTest(unittest.TestCase):
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),
     ])
-    output.assert_any_call("[输入] 第一条", flush=True)
-    output.assert_any_call("[lota] 回复 2", flush=True)
+    output.assert_any_call("\n[输入] 第一条\n", flush=True)
+    output.assert_any_call("\n[lota] 回复 2\n", flush=True)
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
