@@ -40,22 +40,21 @@ async def load_tools(path: Path, sessions: AsyncExitStack) -> list[BaseTool]:
   tools = []
   for name, settings in servers.items():
     try:
-      connection_config = dict(settings)
-      allowed = connection_config.pop("tools")
+      allowed = settings.pop("tools")
       if not isinstance(allowed, list) or not allowed:
         raise ValueError("tools must be a non-empty list")
-      if connection_config.setdefault("transport", "stdio") == "stdio":
-        connection_config.setdefault("args", [])
+      if settings.setdefault("transport", "stdio") == "stdio":
+        settings.setdefault("args", [])
       for field in ("env", "headers"):
-        if field in connection_config:
-          connection_config[field] = {
+        if field in settings:
+          settings[field] = {
             key: Template(value).substitute(os.environ)
-            for key, value in connection_config[field].items()
+            for key, value in settings[field].items()
           }
-      connection_config["session_kwargs"] = {
+      settings["session_kwargs"] = {
         "read_timeout_seconds": timedelta(seconds=60),
       }
-      client = MultiServerMCPClient({name: connection_config})
+      client = MultiServerMCPClient({name: settings})
 
       async with AsyncExitStack() as pending, timeout(30):
         session = await pending.enter_async_context(client.session(name))
