@@ -2,11 +2,17 @@
 
 import sys
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from lota.voice import speak
+
+
+class PortAudioError(Exception):
+  """模拟 sounddevice 的 PortAudio 异常。"""
 
 
 class VoiceTest(unittest.TestCase):
@@ -25,12 +31,18 @@ class VoiceTest(unittest.TestCase):
     self.player = Mock()
     self.player_factory = Mock(return_value=self.player)
     self.zeros = Mock()
+    self.sounddevice = SimpleNamespace(
+      PortAudioError=PortAudioError,
+      _terminate=Mock(),
+      _initialize=Mock(),
+    )
     self.enterContext(patch("lota.voice._load_model", return_value=self.model))
     self.enterContext(patch.dict(sys.modules, {
       "mlx.core": SimpleNamespace(zeros=self.zeros),
       "mlx_audio.tts.audio_player": SimpleNamespace(
         AudioPlayer=self.player_factory,
       ),
+      "sounddevice": self.sounddevice,
     }))
 
 
@@ -61,6 +73,73 @@ class VoiceTest(unittest.TestCase):
       call.wait_for_drain(),
       call.flush(),
     ])
+    self.sounddevice._terminate.assert_not_called()
+    self.sounddevice._initialize.assert_not_called()
+
+
+  def test_portaudio_internal_error_refreshes_devices_and_retries(self):
+    """打印首个错误，关闭旧流并刷新设备后重新播报。"""
+    audio = SimpleNamespace(size=100)
+    self.model.generate.return_value = [SimpleNamespace(audio=audio)]
+    self.player.queue_audio.side_effect = PortAudioError("打开声卡失败", -9986)
+    retry_player = Mock()
+    self.player_factory.side_effect = [self.player, retry_player]
+
+    order = Mock()
+    order.attach_mock(self.player_factory, "new_player")
+    order.attach_mock(self.player.flush, "flush")
+    order.attach_mock(self.sounddevice._terminate, "terminate")
+    order.attach_mock(self.sounddevice._initialize, "initialize")
+    output = StringIO()
+    with redirect_stderr(output):
+      speak("你好")
+
+    self.assertIn("打开声卡失败", output.getvalue())
+    self.assertEqual(order.mock_calls, [
+      call.new_player(sample_rate=24000),
+      call.flush(),
+      call.terminate(),
+      call.initialize(),
+      call.new_player(sample_rate=24000),
+    ])
+    retry_player.queue_audio.assert_any_call(audio)
+    retry_player.wait_for_drain.assert_called_once_with()
+    retry_player.flush.assert_called_once_with()
+
+
+  def test_portaudio_internal_error_retries_only_once(self):
+    """重试仍失败时向上报告，不再次刷新或重试。"""
+    self.model.generate.return_value = [
+      SimpleNamespace(audio=SimpleNamespace(size=100)),
+    ]
+    first_error = PortAudioError("首次失败", -9986)
+    retry_error = PortAudioError("重试失败", -9986)
+    self.player.queue_audio.side_effect = [first_error, retry_error]
+
+    with redirect_stderr(StringIO()), self.assertRaises(PortAudioError) as err:
+      speak("你好")
+
+    self.assertIs(err.exception, retry_error)
+    self.sounddevice._terminate.assert_called_once_with()
+    self.sounddevice._initialize.assert_called_once_with()
+    self.assertEqual(self.player_factory.call_count, 2)
+
+
+  def test_other_portaudio_error_does_not_refresh_devices(self):
+    """其他音频错误直接向上报告，不刷新设备。"""
+    self.model.generate.return_value = [
+      SimpleNamespace(audio=SimpleNamespace(size=100)),
+    ]
+    error = PortAudioError("其他声卡错误", -9997)
+    self.player.queue_audio.side_effect = error
+
+    with self.assertRaises(PortAudioError) as err:
+      speak("你好")
+
+    self.assertIs(err.exception, error)
+    self.sounddevice._terminate.assert_not_called()
+    self.sounddevice._initialize.assert_not_called()
+    self.player_factory.assert_called_once_with(sample_rate=24000)
 
 
   def test_interrupt_flushes_partial_playback(self):

@@ -1,12 +1,14 @@
 """用本机 Breeze TTS 2 播报最终回复。"""
 
 import os
+import sys
 from functools import cache
 from importlib import import_module
 from pathlib import Path
 
 
 BREEZE_MODEL = "mlx-community/Breeze-TTS-2-mlx-4bit"
+PORTAUDIO_INTERNAL_ERROR = -9986
 
 
 @cache
@@ -25,6 +27,8 @@ def _load_model():
 def speak(text: str) -> None:
   """用本地参考音频和台词边合成边播放。
 
+  遇到 PortAudio 内部错误时，刷新音频设备并重试一次。
+
   Args:
       text: 要播报的最终回复。
 
@@ -33,6 +37,7 @@ def speak(text: str) -> None:
       FileNotFoundError: 找不到参考音频。
       ImportError: 未安装语音依赖。
       RuntimeError: 模型没有生成音频。
+      sounddevice.PortAudioError: 音频输出失败且未能恢复。
   """
   ref_path = os.getenv("LOTA_VOICE_REFERENCE", "").strip()
   ref_text = os.getenv("LOTA_VOICE_TRANSCRIPT", "").strip()
@@ -45,6 +50,31 @@ def speak(text: str) -> None:
   if not reference.is_file():
     raise FileNotFoundError(f"找不到参考音频：{reference}")
 
+  sounddevice = import_module("sounddevice")
+  try:
+    _play(text, reference, ref_text)
+  except sounddevice.PortAudioError as exc:
+    if exc.args[1:2] != (PORTAUDIO_INTERNAL_ERROR,):
+      raise
+    print(
+      f"[voice] 音频输出异常：{exc}；正在刷新设备并重试一次",
+      file=sys.stderr,
+      flush=True,
+    )
+    # 旧流已关闭；重启 PortAudio 才会重新读取系统默认输出。
+    sounddevice._terminate()
+    sounddevice._initialize()
+    _play(text, reference, ref_text)
+
+
+def _play(text: str, reference: Path, ref_text: str) -> None:
+  """流式播放一次，结束或失败时关闭当前音频流。
+
+  Args:
+      text: 要播报的最终回复。
+      reference: 本地参考音频路径。
+      ref_text: 参考音频对应的台词。
+  """
   zeros = import_module("mlx.core").zeros
   audio_player = import_module("mlx_audio.tts.audio_player").AudioPlayer
 
