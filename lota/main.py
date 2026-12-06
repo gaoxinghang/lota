@@ -1,4 +1,4 @@
-"""通过本机 Unix socket 接收文字，按顺序对话并播报。"""
+"""接收终端输入、Handy 转写和定时消息，按顺序对话并播报。"""
 
 import asyncio
 import fcntl
@@ -13,6 +13,7 @@ from datetime import datetime
 from io import StringIO
 from pathlib import Path
 from queue import Empty, Full, Queue
+from select import select
 from threading import Event, Thread
 from types import FrameType
 from typing import Any
@@ -144,8 +145,32 @@ def _collect_cron(
     stop.wait(CRON_POLL_SECONDS)
 
 
+def _collect_terminal(fd: int, messages: Queue[str], stop: Event) -> None:
+  """从交互终端读取文字，队满时提示重试。"""
+  while not stop.is_set():
+    ready, _, _ = select([fd], [], [], TIMEOUT_SECONDS)
+    if not ready:
+      continue
+
+    # 终端默认按行交付，直接读取，不经过 Python 的文本缓冲。
+    payload = os.read(fd, MAX_MESSAGE_BYTES)
+    if not payload:
+      return
+    try:
+      message = payload.decode("utf-8").strip()
+    except UnicodeDecodeError:
+      continue
+    if not message:
+      continue
+
+    try:
+      messages.put_nowait(message)
+    except Full:
+      print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
+
+
 async def _serve(path: Path) -> None:
-  """接收语音消息，按入队顺序完成对话和播报。"""
+  """接收各来源的消息，按入队顺序完成对话和播报。"""
   path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
   with path.with_suffix(".lock").open("a") as lock:
@@ -186,6 +211,11 @@ async def _serve(path: Path) -> None:
             args=(scheduler, messages, stop),
             daemon=True,
           ),
+          Thread(
+            target=_collect_terminal,
+            args=(sys.stdin.fileno(), messages, stop),
+            daemon=True,
+          ),
         )
         for worker in workers:
           worker.start()
@@ -199,7 +229,7 @@ async def _serve(path: Path) -> None:
             except Empty:
               continue
             await _reply(run_turn, message)
-          raise RuntimeError("语音接收或定时检查线程已停止")
+          raise RuntimeError("终端输入、语音接收或定时检查线程已停止")
         finally:
           stop.set()
           for worker in workers:

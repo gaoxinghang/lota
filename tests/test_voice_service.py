@@ -1,6 +1,7 @@
 """离线验证语音后台的本机通信和清理行为。"""
 
 import os
+import pty
 import select
 import signal
 import socket
@@ -95,6 +96,9 @@ def build_scheduler(path):
 
 if mode == "blocked_voice":
   main._receive = slow_receive
+if os.getenv("LOTA_TEST_TERMINAL") != "1":
+  # 播报测试用标准输入传递放行信号，不交给终端线程读取。
+  main._collect_terminal = lambda fd, messages, stop: stop.wait()
 
 agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
 mcp_name = os.getenv("LOTA_TEST_MCP")
@@ -157,11 +161,11 @@ class VoiceServiceTest(unittest.TestCase):
     )
 
 
-  def _start(self):
+  def _start(self, stdin=subprocess.PIPE):
     """启动后台并等待它报告就绪。"""
     server = subprocess.Popen(
       self.server_command, cwd=self.workdir, env=self.env,
-      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+      stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
       text=True, encoding="utf-8",
     )
     self.addCleanup(self._stop, server)
@@ -199,12 +203,10 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertNotIn("mcp_local_echo", result.stdout)
 
 
-  def test_accepts_chinese_only_from_socket(self):
-    """服务不读终端输入，钩子只写错误到 stderr，退出清理 socket。"""
+  def test_accepts_chinese_from_socket(self):
+    """验证中文转写和钩子报错，退出时清理 socket。"""
     server = self._start()
     self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
-    server.stdin.write("q\n")
-    server.stdin.flush()
     result = self._forward("你好\n测试语音")
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertFalse(result.stdout or result.stderr)
@@ -215,6 +217,23 @@ class VoiceServiceTest(unittest.TestCase):
     result = self._forward("你好")
     self.assertEqual((result.returncode, result.stdout), (0, ""))
     self.assertIn("语音后台未运行", result.stderr)
+
+
+  def test_accepts_terminal_lines_and_voice(self):
+    """交互终端忽略空行，键盘和语音都能触发播报。"""
+    master, slave = pty.openpty()
+    self.addCleanup(os.close, master)
+    self.addCleanup(os.close, slave)
+    self.env["LOTA_TEST_TERMINAL"] = "1"
+    server = self._start(stdin=slave)
+
+    os.write(master, "\n  键盘输入  \n".encode("utf-8"))
+    self.assertEqual(self._read_line(server.stderr), "播报：键盘输入")
+    self.assertFalse(self._forward("语音输入").stderr)
+    self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
+    os.write(master, "最后一条\n".encode("utf-8"))
+    self.assertEqual(self._read_line(server.stderr), "播报：最后一条")
+    self.assertEqual(server.wait(timeout=5), 0)
 
 
   def test_refuses_second_server(self):
