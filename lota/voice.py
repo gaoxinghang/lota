@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 BREEZE_MODEL = "mlx-community/Breeze-TTS-2-mlx-4bit"
+MACBOOK_SPEAKERS = {"MacBook Pro扬声器", "MacBook Pro Speakers"}
 PORTAUDIO_INTERNAL_ERROR = -9986
 
 
@@ -27,7 +28,8 @@ def _load_model():
 def speak(text: str) -> None:
   """用本地参考音频和台词边合成边播放。
 
-  遇到 PortAudio 内部错误时，刷新音频设备并重试一次。
+  只使用 MacBook Pro 内置扬声器。遇到 PortAudio 内部错误时，
+  刷新音频设备并重试一次。
 
   Args:
       text: 要播报的最终回复。
@@ -36,7 +38,7 @@ def speak(text: str) -> None:
       ValueError: 未配置参考音频或对应台词。
       FileNotFoundError: 找不到参考音频。
       ImportError: 未安装语音依赖。
-      RuntimeError: 模型没有生成音频。
+      RuntimeError: 找不到内置扬声器，或模型没有生成音频。
       sounddevice.PortAudioError: 音频输出失败且未能恢复。
   """
   ref_path = os.getenv("LOTA_VOICE_REFERENCE", "").strip()
@@ -61,7 +63,7 @@ def speak(text: str) -> None:
       file=sys.stderr,
       flush=True,
     )
-    # 旧流已关闭；重启 PortAudio 才会重新读取系统默认输出。
+    # 旧流已关闭；重启 PortAudio 后重新查找内置扬声器。
     sounddevice._terminate()
     sounddevice._initialize()
     _play(text, reference, ref_text)
@@ -75,6 +77,15 @@ def _play(text: str, reference: Path, ref_text: str) -> None:
       reference: 本地参考音频路径。
       ref_text: 参考音频对应的台词。
   """
+  sounddevice = import_module("sounddevice")
+  for device in sounddevice.query_devices():
+    if device["name"] in MACBOOK_SPEAKERS and device["max_output_channels"]:
+      # AudioPlayer 不接受设备参数；这里只改本进程的输出默认值。
+      sounddevice.default.device["output"] = device["index"]
+      break
+  else:
+    raise RuntimeError("找不到 MacBook Pro 内置扬声器，已跳过播报")
+
   zeros = import_module("mlx.core").zeros
   audio_player = import_module("mlx_audio.tts.audio_player").AudioPlayer
 

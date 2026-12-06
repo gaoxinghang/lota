@@ -31,8 +31,18 @@ class VoiceTest(unittest.TestCase):
     self.player = Mock()
     self.player_factory = Mock(return_value=self.player)
     self.zeros = Mock()
+    self.external_speaker = {
+      "name": "MI Audio", "max_output_channels": 2, "index": 0,
+    }
+    self.builtin_speaker = {
+      "name": "MacBook Pro扬声器", "max_output_channels": 2, "index": 2,
+    }
     self.sounddevice = SimpleNamespace(
       PortAudioError=PortAudioError,
+      default=SimpleNamespace(device={"output": 0}),
+      query_devices=Mock(
+        return_value=[self.external_speaker, self.builtin_speaker],
+      ),
       _terminate=Mock(),
       _initialize=Mock(),
     )
@@ -54,6 +64,7 @@ class VoiceTest(unittest.TestCase):
     def generate(**kwargs):
       """产出两块音频，并检查第一块在生成结束前已入队。"""
       self.assertTrue(kwargs["stream"])
+      self.assertEqual(self.sounddevice.default.device["output"], 2)
       self.assertEqual(kwargs["ref_audio"], str(self.reference))
       self.assertEqual(kwargs["ref_text"], "参考台词")
       yield SimpleNamespace(audio=first)
@@ -77,6 +88,17 @@ class VoiceTest(unittest.TestCase):
     self.sounddevice._initialize.assert_not_called()
 
 
+  def test_missing_builtin_speaker_does_not_use_external_speaker(self):
+    """没有内置扬声器时跳过播报，不创建播放器。"""
+    self.sounddevice.query_devices.return_value = [self.external_speaker]
+
+    with self.assertRaisesRegex(RuntimeError, "找不到 MacBook Pro 内置扬声器"):
+      speak("你好")
+
+    self.player_factory.assert_not_called()
+    self.sounddevice._terminate.assert_not_called()
+
+
   def test_portaudio_internal_error_refreshes_devices_and_retries(self):
     """打印首个错误，关闭旧流并刷新设备后重新播报。"""
     audio = SimpleNamespace(size=100)
@@ -84,8 +106,15 @@ class VoiceTest(unittest.TestCase):
     self.player.queue_audio.side_effect = PortAudioError("打开声卡失败", -9986)
     retry_player = Mock()
     self.player_factory.side_effect = [self.player, retry_player]
+    self.sounddevice.query_devices.side_effect = [
+      [self.external_speaker, self.builtin_speaker],
+      [self.external_speaker, {
+        **self.builtin_speaker, "name": "MacBook Pro Speakers", "index": 4,
+      }],
+    ]
 
     order = Mock()
+    order.attach_mock(self.sounddevice.query_devices, "query_devices")
     order.attach_mock(self.player_factory, "new_player")
     order.attach_mock(self.player.flush, "flush")
     order.attach_mock(self.sounddevice._terminate, "terminate")
@@ -96,12 +125,15 @@ class VoiceTest(unittest.TestCase):
 
     self.assertIn("打开声卡失败", output.getvalue())
     self.assertEqual(order.mock_calls, [
+      call.query_devices(),
       call.new_player(sample_rate=24000),
       call.flush(),
       call.terminate(),
       call.initialize(),
+      call.query_devices(),
       call.new_player(sample_rate=24000),
     ])
+    self.assertEqual(self.sounddevice.default.device["output"], 4)
     retry_player.queue_audio.assert_any_call(audio)
     retry_player.wait_for_drain.assert_called_once_with()
     retry_player.flush.assert_called_once_with()
