@@ -30,6 +30,7 @@ from lota.voice import speak
 
 ACK = b"OK\n"
 BUSY = b"BUSY\n"
+INPUT_PROMPT = "[输入] "
 MAX_MESSAGE_BYTES = 16_384
 MAX_PENDING_MESSAGES = 8
 TIMEOUT_SECONDS = 1
@@ -72,9 +73,17 @@ def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
   raise _PlaybackInterrupted
 
 
-async def _reply(run_turn: RunTurn, message: str) -> None:
-  """完成异步回合后同步播报；本轮失败不影响下一条。"""
-  print(f"\n[输入] {message}\n", flush=True)
+async def _reply(run_turn: RunTurn, message: str, msg_type: MsgType) -> None:
+  """按来源显示输入，完成回合后显示并播报回复。
+
+  Args:
+      run_turn: 执行 Agent 回合的异步函数。
+      message: 本轮输入文字。
+      msg_type: 输入来源；键盘文字由终端回显。
+  """
+  if msg_type is not MsgType.TERMINAL:
+    print(message, flush=True)
+
   try:
     reply = await run_turn(message)
   except Exception as exc:
@@ -231,15 +240,20 @@ async def _serve(path: Path) -> None:
           worker.start()
         try:
           print("\n你好呀 我是 lota~\n", flush=True)
-          while all(worker.is_alive() for worker in workers):
-            try:
-              message, _msg_type = await asyncio.to_thread(
-                messages.get, timeout=TIMEOUT_SECONDS,
-              )
-            except Empty:
-              continue
-            await _reply(run_turn, message)
-          raise RuntimeError("终端输入、语音接收或定时检查线程已停止")
+          while True:
+            print(INPUT_PROMPT, end="", flush=True)
+            while all(worker.is_alive() for worker in workers):
+              try:
+                message, msg_type = await asyncio.to_thread(
+                  messages.get, timeout=TIMEOUT_SECONDS,
+                )
+              except Empty:
+                continue
+              break
+            else:
+              raise RuntimeError("终端输入、语音接收或定时检查线程已停止")
+
+            await _reply(run_turn, message, msg_type)
         finally:
           stop.set()
           for worker in workers:
