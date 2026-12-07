@@ -9,6 +9,7 @@ from uuid import uuid4
 from croniter import croniter
 from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
+from lota.messages import MsgType
 
 
 @dataclass
@@ -148,12 +149,16 @@ class CronScheduler:
     return f"Cancelled {job_id}"
 
 
-  def enqueue_due_jobs(self, moment: datetime, messages: Queue[str]) -> None:
+  def enqueue_due_jobs(
+    self,
+    moment: datetime,
+    messages: Queue[tuple[str, MsgType]],
+  ) -> None:
     """按登记顺序提交到期任务，只有入队成功才标记为已触发。
 
     Args:
         moment: 调用方提供的本地时间，不检查之前错过的分钟。
-        messages: 存放提示词的队列；队列满时停止本次提交。
+        messages: 存放提示词和来源的队列；队列满时停止本次提交。
 
     Raises:
         OSError: 无法保存已触发的计划状态。
@@ -168,7 +173,7 @@ class CronScheduler:
         if not croniter.match(job.cron, minute, day_or=False):
           continue
         try:
-          messages.put_nowait(job.prompt)
+          messages.put_nowait((job.prompt, MsgType.CRON))
         except Full:
           break
         job.last_fired = minute

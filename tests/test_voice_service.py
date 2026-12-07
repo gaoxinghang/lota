@@ -10,12 +10,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from queue import Queue
+from threading import Event
 from unittest.mock import AsyncMock, patch
 from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
+from lota.main import (
+  MAX_PENDING_MESSAGES, _collect_terminal, _receive, _reply, build_run_turn,
+)
+from lota.messages import MsgType
 from lota.tools.cron import CronScheduler
 
 
@@ -397,6 +402,31 @@ class VoiceServiceTest(unittest.TestCase):
       client.settimeout(4)
       client.connect(str(self.path))
       self.assertEqual(self._read_line(server.stderr), "播报：接收期间到期")
+
+
+class InputQueueTest(unittest.TestCase):
+  """验证终端和语音入队时带上各自的来源。"""
+
+  def test_voice_message_has_voice_type(self):
+    """用本机 socket 验证语音来源标记。"""
+    messages = Queue()
+    connection, client = socket.socketpair()
+    with connection, client:
+      client.sendall("语音输入".encode("utf-8"))
+      client.shutdown(socket.SHUT_WR)
+      _receive(connection, messages)
+    self.assertEqual(messages.get_nowait(), ("语音输入", MsgType.VOICE))
+
+
+  def test_terminal_message_has_terminal_type(self):
+    """模拟终端送来一行文字，验证键盘来源标记。"""
+    messages = Queue()
+    with (
+      patch("lota.main.select", return_value=([0], [], [])),
+      patch("lota.main.os.read", side_effect=[b"keyboard\n", b""]),
+    ):
+      _collect_terminal(0, messages, Event())
+    self.assertEqual(messages.get_nowait(), ("keyboard", MsgType.TERMINAL))
 
 
 class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):

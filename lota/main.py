@@ -21,6 +21,7 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
 from lota.agent import build_agent
+from lota.messages import MsgType
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
@@ -95,7 +96,10 @@ async def _reply(run_turn: RunTurn, message: str) -> None:
       signal.signal(signal.SIGINT, previous_sigint)
 
 
-def _receive(connection: socket.socket, messages: Queue[str]) -> None:
+def _receive(
+  connection: socket.socket,
+  messages: Queue[tuple[str, MsgType]],
+) -> None:
   """验证并尝试入队；成功或队满都立即回执。"""
   connection.settimeout(TIMEOUT_SECONDS)
   with connection.makefile("rb") as stream:
@@ -109,7 +113,7 @@ def _receive(connection: socket.socket, messages: Queue[str]) -> None:
   if not message:
     return
   try:
-    messages.put_nowait(message)
+    messages.put_nowait((message, MsgType.VOICE))
   except Full:
     connection.sendall(BUSY)
   else:
@@ -118,7 +122,7 @@ def _receive(connection: socket.socket, messages: Queue[str]) -> None:
 
 def _collect_voice(
   listener: socket.socket,
-  messages: Queue[str],
+  messages: Queue[tuple[str, MsgType]],
   stop: Event,
 ) -> None:
   """接收 Handy 转写，不等待定时检查。"""
@@ -136,7 +140,7 @@ def _collect_voice(
 
 def _collect_cron(
   scheduler: CronScheduler,
-  messages: Queue[str],
+  messages: Queue[tuple[str, MsgType]],
   stop: Event,
 ) -> None:
   """每秒检查定时任务，不等待语音连接。"""
@@ -145,7 +149,11 @@ def _collect_cron(
     stop.wait(CRON_POLL_SECONDS)
 
 
-def _collect_terminal(fd: int, messages: Queue[str], stop: Event) -> None:
+def _collect_terminal(
+  fd: int,
+  messages: Queue[tuple[str, MsgType]],
+  stop: Event,
+) -> None:
   """从交互终端读取文字，队满时提示重试。"""
   while not stop.is_set():
     ready, _, _ = select([fd], [], [], TIMEOUT_SECONDS)
@@ -164,7 +172,7 @@ def _collect_terminal(fd: int, messages: Queue[str], stop: Event) -> None:
       continue
 
     try:
-      messages.put_nowait(message)
+      messages.put_nowait((message, MsgType.TERMINAL))
     except Full:
       print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
 
@@ -191,7 +199,9 @@ async def _serve(path: Path) -> None:
       mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
       agent = build_agent(model, scheduler, mcp_tools)
       run_turn = build_run_turn(agent)
-      messages: Queue[str] = Queue(maxsize=MAX_PENDING_MESSAGES)
+      messages: Queue[tuple[str, MsgType]] = Queue(
+        maxsize=MAX_PENDING_MESSAGES,
+      )
       stop = Event()
       listener = sessions.enter_context(
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
@@ -223,7 +233,7 @@ async def _serve(path: Path) -> None:
           print("\n你好呀 我是小蜜~\n", flush=True)
           while all(worker.is_alive() for worker in workers):
             try:
-              message = await asyncio.to_thread(
+              message, _msg_type = await asyncio.to_thread(
                 messages.get, timeout=TIMEOUT_SECONDS,
               )
             except Empty:
