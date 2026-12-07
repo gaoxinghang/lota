@@ -174,7 +174,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
     for step in (1, 2):
       system = model.calls[step][0]
       self.assertIsInstance(system, SystemMessage)
-      self.assertIn("你叫小蜜", system.text)
+      self.assertIn("你叫lota", system.text)
       self.assertIn("只记在背景", system.text)
       self.assertIn("以当前请求为准", system.text)
     self.assertNotIn("只记在背景", "\n".join(m.text for m in model.calls[4]))

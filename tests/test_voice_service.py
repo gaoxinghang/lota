@@ -175,7 +175,7 @@ class VoiceServiceTest(unittest.TestCase):
     )
     self.addCleanup(self._stop, server)
     self.assertEqual(self._read_line(server.stdout), "")
-    self.assertEqual(server.stdout.readline().strip(), "你好呀 我是小蜜~")
+    self.assertEqual(server.stdout.readline().strip(), "你好呀 我是 lota~")
     return server
 
 
@@ -204,7 +204,7 @@ class VoiceServiceTest(unittest.TestCase):
     self.env["LOTA_TEST_CRON"] = "1"
     result = self._run_server()
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertIn("你好呀 我是小蜜~", result.stdout)
+    self.assertIn("你好呀 我是 lota~", result.stdout)
     self.assertNotIn("mcp_local_echo", result.stdout)
 
 
@@ -456,7 +456,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(await run_turn("读一下 demo.txt"), "读到了")
     self.assertEqual(await run_turn("刚才读到了什么？"), "是测试内容")
     context = model.calls[-1]
-    self.assertIn("你叫小蜜", context[0].text)
+    self.assertIn("你叫lota", context[0].text)
     self.assertIsInstance(context[3], ToolMessage)
     self.assertEqual(context[3].text, "测试内容")
     self.assertEqual(context[4].text, "读到了")
