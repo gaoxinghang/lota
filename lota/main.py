@@ -21,7 +21,7 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
 from lota.agent import build_agent
-from lota.messages import MsgType
+from lota.messages import MsgType, QueuedMessage
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
@@ -107,7 +107,7 @@ async def _reply(run_turn: RunTurn, message: str, msg_type: MsgType) -> None:
 
 def _receive(
   connection: socket.socket,
-  messages: Queue[tuple[str, MsgType]],
+  messages: Queue[QueuedMessage],
 ) -> None:
   """验证并尝试入队；成功或队满都立即回执。"""
   connection.settimeout(TIMEOUT_SECONDS)
@@ -122,7 +122,7 @@ def _receive(
   if not message:
     return
   try:
-    messages.put_nowait((message, MsgType.VOICE))
+    messages.put_nowait(QueuedMessage(message, MsgType.VOICE))
   except Full:
     connection.sendall(BUSY)
   else:
@@ -131,7 +131,7 @@ def _receive(
 
 def _collect_voice(
   listener: socket.socket,
-  messages: Queue[tuple[str, MsgType]],
+  messages: Queue[QueuedMessage],
   stop: Event,
 ) -> None:
   """接收 Handy 转写，不等待定时检查。"""
@@ -149,7 +149,7 @@ def _collect_voice(
 
 def _collect_cron(
   scheduler: CronScheduler,
-  messages: Queue[tuple[str, MsgType]],
+  messages: Queue[QueuedMessage],
   stop: Event,
 ) -> None:
   """每秒检查定时任务，不等待语音连接。"""
@@ -160,7 +160,7 @@ def _collect_cron(
 
 def _collect_terminal(
   fd: int,
-  messages: Queue[tuple[str, MsgType]],
+  messages: Queue[QueuedMessage],
   stop: Event,
 ) -> None:
   """从交互终端读取文字，队满时提示重试。"""
@@ -181,7 +181,7 @@ def _collect_terminal(
       continue
 
     try:
-      messages.put_nowait((message, MsgType.TERMINAL))
+      messages.put_nowait(QueuedMessage(message, MsgType.TERMINAL))
     except Full:
       print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
 
@@ -208,9 +208,7 @@ async def _serve(path: Path) -> None:
       mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
       agent = build_agent(model, scheduler, mcp_tools)
       run_turn = build_run_turn(agent)
-      messages: Queue[tuple[str, MsgType]] = Queue(
-        maxsize=MAX_PENDING_MESSAGES,
-      )
+      messages: Queue[QueuedMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
       stop = Event()
       listener = sessions.enter_context(
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
@@ -244,7 +242,7 @@ async def _serve(path: Path) -> None:
             print(INPUT_PROMPT, end="", flush=True)
             while all(worker.is_alive() for worker in workers):
               try:
-                message, msg_type = await asyncio.to_thread(
+                message = await asyncio.to_thread(
                   messages.get, timeout=TIMEOUT_SECONDS,
                 )
               except Empty:
@@ -253,7 +251,7 @@ async def _serve(path: Path) -> None:
             else:
               raise RuntimeError("终端输入、语音接收或定时检查线程已停止")
 
-            await _reply(run_turn, message, msg_type)
+            await _reply(run_turn, message.text, message.source)
         finally:
           stop.set()
           for worker in workers:

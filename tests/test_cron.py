@@ -6,7 +6,7 @@ from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from lota.messages import MsgType
+from lota.messages import MsgType, QueuedMessage
 from lota.tools.cron import CronScheduler
 
 
@@ -32,7 +32,9 @@ class CronSchedulerTest(unittest.TestCase):
 
     messages = Queue()
     scheduler.enqueue_due_jobs(datetime(2026, 6, 1, 9, 15), messages)
-    self.assertEqual(messages.get_nowait(), ("跑测试", MsgType.CRON))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("跑测试", MsgType.CRON),
+    )
     self.assertTrue(messages.empty())
 
 
@@ -55,12 +57,13 @@ class CronSchedulerTest(unittest.TestCase):
 
     messages = Queue()
     scheduler.enqueue_due_jobs(minute, messages)
-    self.assertEqual(messages.get_nowait(), ("检查状态", MsgType.CRON))
+    expected = QueuedMessage("检查状态", MsgType.CRON)
+    self.assertEqual(messages.get_nowait(), expected)
     scheduler.enqueue_due_jobs(minute.replace(second=59), messages)
     scheduler.enqueue_due_jobs(minute.replace(minute=1), messages)
     self.assertTrue(messages.empty())
     scheduler.enqueue_due_jobs(minute.replace(minute=2), messages)
-    self.assertEqual(messages.get_nowait(), ("检查状态", MsgType.CRON))
+    self.assertEqual(messages.get_nowait(), expected)
 
 
   def test_due_jobs_keep_registration_order(self):
@@ -71,8 +74,12 @@ class CronSchedulerTest(unittest.TestCase):
 
     messages = Queue()
     scheduler.enqueue_due_jobs(datetime(2026, 6, 1, 9, 0), messages)
-    self.assertEqual(messages.get_nowait(), ("第一项", MsgType.CRON))
-    self.assertEqual(messages.get_nowait(), ("第二项", MsgType.CRON))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("第一项", MsgType.CRON),
+    )
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("第二项", MsgType.CRON),
+    )
 
 
   def test_due_jobs_stay_available_until_there_is_room(self):
@@ -82,16 +89,21 @@ class CronSchedulerTest(unittest.TestCase):
     scheduler.schedule_cron("* * * * *", "第二项", recurring=False)
     minute = datetime(2026, 6, 1, 9, 0)
     messages = Queue(maxsize=1)
-    messages.put_nowait(("语音", MsgType.VOICE))
+    voice_message = QueuedMessage("语音", MsgType.VOICE)
+    messages.put_nowait(voice_message)
 
     scheduler.enqueue_due_jobs(minute, messages)
-    self.assertEqual(messages.get_nowait(), ("语音", MsgType.VOICE))
+    self.assertEqual(messages.get_nowait(), voice_message)
     scheduler = CronScheduler(self.path)
     self.assertIn("第一项", scheduler.list_crons())
     scheduler.enqueue_due_jobs(minute, messages)
-    self.assertEqual(messages.get_nowait(), ("第一项", MsgType.CRON))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("第一项", MsgType.CRON),
+    )
     scheduler.enqueue_due_jobs(minute, messages)
-    self.assertEqual(messages.get_nowait(), ("第二项", MsgType.CRON))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("第二项", MsgType.CRON),
+    )
     self.assertEqual(scheduler.list_crons(), "No scheduled cron jobs.")
 
 
@@ -102,7 +114,9 @@ class CronSchedulerTest(unittest.TestCase):
     messages = Queue()
 
     scheduler.enqueue_due_jobs(datetime(2026, 6, 1, 9, 0), messages)
-    self.assertEqual(messages.get_nowait(), ("跑测试", MsgType.CRON))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("跑测试", MsgType.CRON),
+    )
     scheduler.enqueue_due_jobs(datetime(2026, 6, 1, 9, 1), messages)
     self.assertTrue(messages.empty())
 
@@ -138,21 +152,24 @@ class CronSchedulerTest(unittest.TestCase):
     messages = Queue()
     minute = datetime(2026, 6, 1, 9, 0)
     scheduler.enqueue_due_jobs(minute, messages)
-    self.assertEqual(messages.get_nowait(), ("周期任务", MsgType.CRON))
+    expected = QueuedMessage("周期任务", MsgType.CRON)
+    self.assertEqual(messages.get_nowait(), expected)
     self.assertTrue(messages.empty())
 
     scheduler = CronScheduler(self.path)
     scheduler.enqueue_due_jobs(minute, messages)
     self.assertTrue(messages.empty())
     scheduler.enqueue_due_jobs(minute.replace(minute=1), messages)
-    self.assertEqual(messages.get_nowait(), ("周期任务", MsgType.CRON))
-    self.assertEqual(messages.get_nowait(), ("一次性任务", MsgType.CRON))
+    self.assertEqual(messages.get_nowait(), expected)
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("一次性任务", MsgType.CRON),
+    )
 
     scheduler = CronScheduler(self.path)
     self.assertNotIn("一次性任务", scheduler.list_crons())
     self.assertNotIn("已取消", scheduler.list_crons())
     scheduler.enqueue_due_jobs(minute.replace(minute=2), messages)
-    self.assertEqual(messages.get_nowait(), ("周期任务", MsgType.CRON))
+    self.assertEqual(messages.get_nowait(), expected)
     self.assertTrue(messages.empty())
 
 

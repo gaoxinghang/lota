@@ -22,7 +22,7 @@ from lota.main import (
   MAX_PENDING_MESSAGES, TIMEOUT_SECONDS, _collect_terminal, _receive, _reply,
   build_run_turn,
 )
-from lota.messages import MsgType
+from lota.messages import MsgType, QueuedMessage
 from lota.tools.cron import CronScheduler
 
 
@@ -442,7 +442,9 @@ class InputQueueTest(unittest.TestCase):
       client.sendall("语音输入".encode("utf-8"))
       client.shutdown(socket.SHUT_WR)
       _receive(connection, messages)
-    self.assertEqual(messages.get_nowait(), ("语音输入", MsgType.VOICE))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("语音输入", MsgType.VOICE),
+    )
 
 
   def test_terminal_message_has_terminal_type(self):
@@ -453,7 +455,9 @@ class InputQueueTest(unittest.TestCase):
       patch("lota.main.os.read", side_effect=[b"\n", b"keyboard\n", b""]),
     ):
       _collect_terminal(0, messages, Event())
-    self.assertEqual(messages.get_nowait(), ("keyboard", MsgType.TERMINAL))
+    self.assertEqual(
+      messages.get_nowait(), QueuedMessage("keyboard", MsgType.TERMINAL),
+    )
     self.assertTrue(messages.empty())
 
 
