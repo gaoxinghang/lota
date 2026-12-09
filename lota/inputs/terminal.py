@@ -4,11 +4,13 @@ import asyncio
 import os
 import signal
 import sys
+from collections.abc import Callable
 from queue import Full, Queue
 from threading import Event
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app_session
 from prompt_toolkit.history import DummyHistory
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from rich.console import Console
 from rich.text import Text
 from lota.messages import (
@@ -16,16 +18,30 @@ from lota.messages import (
 )
 
 
-def collect_terminal(messages: Queue[InputMessage], stop: Event) -> None:
+def collect_terminal(
+  messages: Queue[InputMessage],
+  stop: Event,
+  on_escape: Callable[[], None],
+) -> None:
   """在后台维护输入框，使模型处理和语音播报期间仍能接收输入。
 
   Args:
       messages: 各输入来源共用的消息队列。
       stop: 服务停止事件。
+      on_escape: 在终端线程中执行的 Esc 回调。
   """
+  bindings = KeyBindings()
+
+  @bindings.add("escape")
+  def escape(_event: KeyPressEvent) -> None:
+    """通知服务取消当前回合，不修改编辑中的文字。"""
+    on_escape()
+
   session = PromptSession(
     "[输入] ", history=DummyHistory(), output=get_app_session().output,
+    key_bindings=bindings,
   )
+  session.app.ttimeoutlen = session.app.timeoutlen = 0.1  # 区分 Esc 与组合键。
 
   async def exit_when_stopped() -> None:
     """服务退出时结束等待，交还终端控制权。"""

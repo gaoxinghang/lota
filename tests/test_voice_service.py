@@ -1,5 +1,6 @@
 """离线验证语音后台的本机通信和清理行为。"""
 
+import asyncio
 import json
 import os
 import pty
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import termios
 import unittest
+from concurrent.futures import Future
 from http.client import HTTPConnection
 from importlib.util import find_spec
 from pathlib import Path
@@ -36,6 +38,7 @@ requires_web = unittest.skipUnless(
   "未安装网页依赖：pip install '.[web]'",
 )
 FAKE_SERVER = '''
+import asyncio
 import os
 import sys
 from contextlib import nullcontext
@@ -117,9 +120,24 @@ if mode == "blocked_voice":
   handy._receive = slow_receive
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
   # 播报测试保留输入管道传递放行信号，单独替换终端输入。
-  terminal.collect_terminal = lambda messages, stop: stop.wait()
+  terminal.collect_terminal = lambda messages, stop, on_escape: stop.wait()
 
-agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
+
+async def fake_turn(state):
+  """模拟一个等待取消的回合，并检查它未留到后续历史里。"""
+  text = state["messages"][-1].text
+  if text == "等待取消":
+    print(text, file=sys.__stderr__, flush=True)
+    try:
+      await asyncio.Future()
+    finally:
+      print("替身回合已结束", flush=True)
+  if text == "检查历史":
+    assert all(message.text != "等待取消" for message in state["messages"])
+  return state
+
+
+agent = Mock(ainvoke=AsyncMock(side_effect=fake_turn))
 mcp_name = os.getenv("LOTA_TEST_MCP")
 mcp_tools = [SimpleNamespace(name=mcp_name)] if mcp_name else []
 
@@ -303,6 +321,33 @@ class VoiceServiceTest(unittest.TestCase):
     server.wait(timeout=5)
     self.assertEqual(server.returncode, 0)
     self.assertEqual(termios.tcgetattr(slave)[3] & input_flags, original_mode)
+
+
+  def test_escape_cancels_turn_and_keeps_draft_and_queue(self):
+    """伪终端中的 Esc 只取消当前回合，队列和输入草稿仍可使用。"""
+    master, slave = pty.openpty()
+    self.addCleanup(os.close, master)
+    self.addCleanup(os.close, slave)
+    self.env.update(
+      TERM="xterm-256color", LOTA_TEST_TERMINAL="1", PROMPT_TOOLKIT_NO_CPR="1",
+    )
+    server = self._start(stdin=slave, stdout=slave)
+    self._read_terminal_until(master, "[输入]")
+    os.write(master, "等待取消\r".encode("utf-8"))
+    self.assertEqual(self._read_line(server.stderr), "等待取消")
+
+    os.write(master, "检查历史".encode("utf-8"))
+    self._read_terminal_until(master, "检查历史")
+    self.assertFalse(self._forward("排队消息").stderr)
+
+    os.write(master, b"\x1b")
+    output = self._read_terminal_until(master, "[lota] 已取消当前任务")
+    self.assertIn("替身回合已结束", output)
+    self.assertEqual(self._read_line(server.stderr), "播报：排队消息")
+
+    os.write(master, b"\r")
+    self._read_terminal_until(master, "[lota] 检查历史")
+    self.assertEqual(self._read_line(server.stderr), "播报：检查历史")
 
 
   @requires_web
@@ -543,7 +588,7 @@ class InputQueueTest(unittest.TestCase):
       session.return_value.prompt_async = AsyncMock(
         side_effect=[" ", " keyboard ", EOFError],
       )
-      terminal.collect_terminal(messages, Event())
+      terminal.collect_terminal(messages, Event(), Mock())
     self.assertEqual(
       messages.get_nowait(), InputMessage("keyboard", MsgType.TERMINAL),
     )
@@ -630,6 +675,38 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     output.assert_called_once_with(
       "[mcp] 对话失败（408）：'Request timed out'", flush=True,
     )
+
+
+  async def test_cancelled_turn_resolves_pending_web_reply(self):
+    """取消网页发起的回合时，结束网页等待。"""
+    reply = Future()
+    with patch("builtins.print") as output:
+      await _reply(
+        AsyncMock(side_effect=asyncio.CancelledError),
+        InputMessage("网页输入", MsgType.WEB, reply),
+      )
+
+    self.assertIsNone(reply.result(timeout=0))
+    self.display.assert_not_called()
+    output.assert_any_call("[lota] 已取消当前任务", flush=True)
+
+
+  async def test_service_cancellation_propagates(self):
+    """主任务被取消时不会当成普通的 Esc 回合取消。"""
+    started = asyncio.Event()
+
+    async def run_turn(_query):
+      """通知测试已开始等待模型回复。"""
+      started.set()
+      await asyncio.Future()
+
+    task = asyncio.create_task(_reply(
+      run_turn, InputMessage("等待回复", MsgType.TERMINAL),
+    ))
+    await started.wait()
+    task.cancel()
+    with self.assertRaises(asyncio.CancelledError):
+      await task
 
 
   @requires_web

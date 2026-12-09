@@ -84,6 +84,12 @@ async def _reply(
 
   try:
     reply = await run_turn(message.text)
+  except asyncio.CancelledError:
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+      raise  # 主任务被取消时继续退出，不当成本轮被取消。
+    print("[lota] 已取消当前任务", flush=True)
+    reply = None
   except Exception as exc:
     if isinstance(exc, McpError):
       print(
@@ -92,6 +98,9 @@ async def _reply(
       )
     else:
       print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
+    reply = None
+
+  if reply is None:
     if message.web_reply is not None:
       message.web_reply.set_result(None)
     return
@@ -145,14 +154,30 @@ async def _serve(
     agent = build_agent(
       model, scheduler, mcp_tools, speak_replies=speak is not None,
     )
-    run_turn = build_run_turn(agent)
+    invoke_agent = build_run_turn(agent)
+    loop = asyncio.get_running_loop()
+    active_turn: asyncio.Task[str] | None = None
+
+    async def run_turn(query: str) -> str:
+      """在独立任务中执行 Agent 回合，让 Esc 只取消这一轮。"""
+      nonlocal active_turn
+      active_turn = asyncio.create_task(invoke_agent(query))
+      try:
+        return await active_turn
+      finally:
+        active_turn = None
+
+    def cancel_turn() -> None:
+      """取消正在执行的回合，不打断已经开始的取消清理。"""
+      if active_turn is not None and not active_turn.cancelling():
+        active_turn.cancel()
 
     messages: Queue[InputMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
     stop = Event()
     workers = [
       Thread(
         target=terminal.collect_terminal,
-        args=(messages, stop),
+        args=(messages, stop, lambda: loop.call_soon_threadsafe(cancel_turn)),
         daemon=True,
       ),
       Thread(
