@@ -434,7 +434,9 @@ class VoiceServiceTest(unittest.TestCase):
     messages = ["暂停播报", *queued]
     self.assertEqual(
       output,
-      "".join(f"{message}\n\n[lota] {message}\n\n" for message in messages),
+      "".join(
+        f"[语音] {message}\n\n[lota] {message}\n\n" for message in messages
+      ),
     )
     self.assertEqual(
       playback.splitlines(), [f"播报：{message}" for message in messages],
@@ -594,10 +596,25 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),
     ])
-    output.assert_any_call("第一条", flush=True)
+    output.assert_any_call("[语音] 第一条", flush=True)
     self.display.assert_any_call("回复 2")
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
+
+
+  async def test_input_labels_do_not_change_model_input(self):
+    """非终端输入按来源显示标签，模型仍只收到原文。"""
+    for source, label in (
+      (MsgType.VOICE, "[语音]"),
+      (MsgType.CRON, "[定时]"),
+      (MsgType.WEB, "[网页]"),
+    ):
+      with self.subTest(source=source), patch("builtins.print") as output:
+        run_turn = AsyncMock(return_value="")
+        await _reply(run_turn, InputMessage("测试输入", source))
+
+        output.assert_called_once_with(f"{label} 测试输入", flush=True)
+        run_turn.assert_awaited_once_with("测试输入")
 
 
   @requires_web

@@ -24,6 +24,11 @@ from lota.tools.mcp import load_tools
 
 
 MAX_PENDING_MESSAGES = 8
+INPUT_LABELS = {
+  MsgType.VOICE: "[语音]",
+  MsgType.CRON: "[定时]",
+  MsgType.WEB: "[网页]",
+}
 
 
 type RunTurn = Callable[[str], Coroutine[Any, Any, str]]
@@ -74,7 +79,7 @@ async def _reply(
       speak: 播报函数，未开启时为 None。
   """
   if message.source is not MsgType.TERMINAL:
-    print(message.text, flush=True)
+    print(f"{INPUT_LABELS[message.source]} {message.text}", flush=True)
 
   try:
     reply = await run_turn(message.text)
