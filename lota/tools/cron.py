@@ -9,7 +9,7 @@ from uuid import uuid4
 from croniter import croniter
 from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
-from lota.messages import MsgType, QueuedMessage
+from lota.messages import MsgType, InputMessage
 
 
 @dataclass
@@ -152,7 +152,7 @@ class CronScheduler:
   def enqueue_due_jobs(
     self,
     moment: datetime,
-    messages: Queue[QueuedMessage],
+    messages: Queue[InputMessage],
   ) -> None:
     """按登记顺序提交到期任务，只有入队成功才标记为已触发。
 
@@ -173,7 +173,7 @@ class CronScheduler:
         if not croniter.match(job.cron, minute, day_or=False):
           continue
         try:
-          messages.put_nowait(QueuedMessage(job.prompt, MsgType.CRON))
+          messages.put_nowait(InputMessage(job.prompt, MsgType.CRON))
         except Full:
           break
         job.last_fired = minute

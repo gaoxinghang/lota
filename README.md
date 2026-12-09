@@ -16,8 +16,11 @@
 - `lota/workspace.py`：保存启动时的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
 - `lota/agent.py`：通过 `create_agent` 注册工具和中间件，配置串行执行。
-- `lota/main.py`：接收终端、网页、Handy 转写和定时任务，按顺序执行回合。
-- `lota/web.py`、`lota/chat.html`：提供网页聊天、提示词入队和回复查询。
+- `lota/main.py`：启动四种输入，消费共享队列，按顺序执行 Agent 回合。
+- `lota/inputs/terminal.py`：把终端键盘输入放入队列。
+- `lota/inputs/web.py`：接收网页输入并提供回复查询，页面在 `lota/chat.html`。
+- `lota/inputs/voice.py`：通过本机 Unix socket 接收 Handy 语音转写。
+- `lota/inputs/cron.py`：检查到期计划并入队，计划由 `lota/tools/cron.py` 管理。
 - `lota/voice.py`：用 Breeze TTS 2 在本机播报最终回复。
 
 建议按以上顺序阅读。

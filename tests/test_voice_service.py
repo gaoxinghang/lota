@@ -21,13 +21,11 @@ from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.main import (
-  MAX_PENDING_MESSAGES, TIMEOUT_SECONDS, _collect_terminal, _receive, _reply,
-  build_run_turn,
-)
-from lota.messages import MsgType, QueuedMessage
+from lota.inputs import terminal, voice as voice_input
+from lota.inputs.web import build_web_app
+from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
+from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
 from lota.tools.cron import CronScheduler
-from lota.web import build_web_app
 
 
 FAKE_SERVER = '''
@@ -38,6 +36,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from lota import main
+from lota.inputs import terminal, voice as voice_input, web
 from lota.tools.cron import CronScheduler
 
 
@@ -80,11 +79,11 @@ def fake_speak(reply):
     print("等待放行", file=sys.stderr, flush=True)
     sys.stdin.readline()
   print(f"播报：{reply}", file=sys.stderr, flush=True)
-  if reply in {"最后一条", "定时任务"}:
+  if reply in {"最后一条", "定时任务", "接收期间到期"}:
     raise KeyboardInterrupt
 
 
-real_receive = main._receive
+real_receive = voice_input._receive
 
 
 def slow_receive(connection, messages):
@@ -106,10 +105,10 @@ def build_scheduler(path):
 
 
 if mode == "blocked_voice":
-  main._receive = slow_receive
+  voice_input._receive = slow_receive
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
   # 播报测试用标准输入传递放行信号，不交给终端线程读取。
-  main._collect_terminal = lambda fd, messages, stop: stop.wait()
+  terminal.collect_terminal = lambda fd, messages, stop: stop.wait()
 
 agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
 mcp_name = os.getenv("LOTA_TEST_MCP")
@@ -122,7 +121,7 @@ def load_workspace_tools(path, sessions):
   return mcp_tools
 
 
-create_server = main.socket.create_server
+create_server = web.socket.create_server
 
 
 def create_test_server(address):
@@ -132,10 +131,10 @@ def create_test_server(address):
   return listener
 
 
-main.WEB_ADDRESS = ("127.0.0.1", 0)
+web.WEB_ADDRESS = ("127.0.0.1", 0)
 main.speak = fake_speak
 with (
-  patch.object(main.socket, "create_server", create_test_server),
+  patch.object(web.socket, "create_server", create_test_server),
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
   patch.object(main, "load_tools", side_effect=load_workspace_tools),
@@ -492,6 +491,8 @@ class VoiceServiceTest(unittest.TestCase):
       client.settimeout(4)
       client.connect(str(self.path))
       self.assertEqual(self._read_line(server.stderr), "播报：接收期间到期")
+    _, playback = server.communicate(timeout=5)
+    self.assertEqual(server.returncode, 0, playback)
 
 
 class InputQueueTest(unittest.TestCase):
@@ -504,9 +505,9 @@ class InputQueueTest(unittest.TestCase):
     with connection, client:
       client.sendall("语音输入".encode("utf-8"))
       client.shutdown(socket.SHUT_WR)
-      _receive(connection, messages)
+      voice_input._receive(connection, messages)
     self.assertEqual(
-      messages.get_nowait(), QueuedMessage("语音输入", MsgType.VOICE),
+      messages.get_nowait(), InputMessage("语音输入", MsgType.VOICE),
     )
 
 
@@ -514,12 +515,12 @@ class InputQueueTest(unittest.TestCase):
     """模拟终端送来一行文字，验证键盘来源标记。"""
     messages = Queue()
     with (
-      patch("lota.main.select", return_value=([0], [], [])),
-      patch("lota.main.os.read", side_effect=[b"\n", b"keyboard\n", b""]),
+      patch.object(terminal, "select", return_value=([0], [], [])),
+      patch.object(terminal.os, "read", side_effect=[b"\n", b"keyboard\n", b""]),
     ):
-      _collect_terminal(0, messages, Event())
+      terminal.collect_terminal(0, messages, Event())
     self.assertEqual(
-      messages.get_nowait(), QueuedMessage("keyboard", MsgType.TERMINAL),
+      messages.get_nowait(), InputMessage("keyboard", MsgType.TERMINAL),
     )
     self.assertTrue(messages.empty())
 
@@ -569,7 +570,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
       patch("builtins.print") as output,
     ):
       for message in ["第一条", "第二条", "第三条"]:
-        await _reply(run_turn, QueuedMessage(message, MsgType.VOICE))
+        await _reply(run_turn, InputMessage(message, MsgType.VOICE))
 
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),

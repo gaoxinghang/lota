@@ -1,44 +1,31 @@
 """接收终端、网页、Handy 转写和定时消息，按顺序对话并播报。"""
 
 import asyncio
-import fcntl
-import os
 import signal
-import socket
-import stat
 import sys
 from collections.abc import Callable, Coroutine
 from contextlib import AsyncExitStack, redirect_stdout
-from datetime import datetime
 from io import StringIO
 from pathlib import Path
-from queue import Empty, Full, Queue
-from select import select
+from queue import Empty, Queue
 from threading import Event, Thread
 from types import FrameType
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
-from uvicorn import Config, Server
 from lota import workspace
 from lota.agent import build_agent
-from lota.messages import MsgType, QueuedMessage
+from lota.inputs import cron, terminal, voice as voice_input, web
+from lota.inputs.voice import forward_transcription as forward_transcription
+from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
 from lota.voice import speak
-from lota.web import build_web_app
 
 
-ACK = b"OK\n"
-BUSY = b"BUSY\n"
 INPUT_PROMPT = "[输入] "
-MAX_MESSAGE_BYTES = 16_384
 MAX_PENDING_MESSAGES = 8
-TIMEOUT_SECONDS = 1
-CRON_POLL_SECONDS = 1
-WEB_ADDRESS = ("127.0.0.1", 8765)
-SOCKET_PATH = Path.home() / "Library/Application Support/lota/voice.sock"
 
 
 type RunTurn = Callable[[str], Coroutine[Any, Any, str]]
@@ -76,7 +63,7 @@ def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
   raise _PlaybackInterrupted
 
 
-async def _reply(run_turn: RunTurn, message: QueuedMessage) -> None:
+async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
   """完成回合，回传网页结果，再播报非空回复。
 
   Args:
@@ -115,209 +102,73 @@ async def _reply(run_turn: RunTurn, message: QueuedMessage) -> None:
     signal.signal(signal.SIGINT, previous_sigint)
 
 
-def _receive(
-  connection: socket.socket,
-  messages: Queue[QueuedMessage],
-) -> None:
-  """验证并尝试入队；成功或队满都立即回执。"""
-  connection.settimeout(TIMEOUT_SECONDS)
-  with connection.makefile("rb") as stream:
-    payload = stream.read(MAX_MESSAGE_BYTES + 1)
-  if len(payload) > MAX_MESSAGE_BYTES:
-    return
-  try:
-    message = payload.decode("utf-8").strip()
-  except UnicodeDecodeError:
-    return
-  if not message:
-    return
-  try:
-    messages.put_nowait(QueuedMessage(message, MsgType.VOICE))
-  except Full:
-    connection.sendall(BUSY)
-  else:
-    connection.sendall(ACK)
-
-
-def _collect_voice(
-  listener: socket.socket,
-  messages: Queue[QueuedMessage],
-  stop: Event,
-) -> None:
-  """接收 Handy 转写，不等待定时检查。"""
-  while not stop.is_set():
-    try:
-      connection, _ = listener.accept()
-    except TimeoutError:
-      continue
-    with connection:
-      try:
-        _receive(connection, messages)
-      except (TimeoutError, ConnectionError):
-        continue
-
-
-def _collect_cron(
-  scheduler: CronScheduler,
-  messages: Queue[QueuedMessage],
-  stop: Event,
-) -> None:
-  """每秒检查定时任务，不等待语音连接。"""
-  while not stop.is_set():
-    scheduler.enqueue_due_jobs(datetime.now(), messages)
-    stop.wait(CRON_POLL_SECONDS)
-
-
-def _collect_terminal(
-  fd: int,
-  messages: Queue[QueuedMessage],
-  stop: Event,
-) -> None:
-  """从交互终端读取文字，队满时提示重试。"""
-  while not stop.is_set():
-    ready, _, _ = select([fd], [], [], TIMEOUT_SECONDS)
-    if not ready:
-      continue
-
-    # 终端默认按行交付，直接读取，不经过 Python 的文本缓冲。
-    payload = os.read(fd, MAX_MESSAGE_BYTES)
-    if not payload:
-      return
-    try:
-      message = payload.decode("utf-8").strip()
-    except UnicodeDecodeError:
-      continue
-    if not message:
-      continue
-
-    try:
-      messages.put_nowait(QueuedMessage(message, MsgType.TERMINAL))
-    except Full:
-      print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
-
-
 async def _serve(path: Path) -> None:
-  """接收各来源的消息，按入队顺序完成对话和播报。"""
-  path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-
-  with path.with_suffix(".lock").open("a") as lock:
-    try:
-      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-      raise RuntimeError("语音后台已在运行") from exc
-
-    # 拿到锁后，只清理上一次异常退出遗留的 socket。
-    if path.exists() or path.is_symlink():
-      if not stat.S_ISSOCK(path.lstat().st_mode):
-        raise FileExistsError(f"路径已被其他文件占用：{path}")
-      path.unlink()
-
+  """启动四种输入，按入队顺序完成对话和播报。"""
+  with voice_input.lock_voice_socket(path):
     async with AsyncExitStack() as sessions:
       scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
       model = build_model()
       mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
       agent = build_agent(model, scheduler, mcp_tools)
       run_turn = build_run_turn(agent)
-      messages: Queue[QueuedMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
-      web_socket = sessions.enter_context(socket.create_server(WEB_ADDRESS))
-      web_server = Server(Config(
-        build_web_app(messages, MAX_MESSAGE_BYTES),
-        access_log=False, log_config=None, ws="none",
-        timeout_graceful_shutdown=TIMEOUT_SECONDS,
-      ))
-      stop = Event()
-      listener = sessions.enter_context(
-        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
+
+      messages: Queue[InputMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
+      web_server, web_listener = sessions.enter_context(
+        web.open_web_server(messages),
       )
-      listener.bind(str(path))
+      listener = sessions.enter_context(voice_input.open_voice_listener(path))
+      stop = Event()
+      workers = (
+        Thread(
+          target=web_server.run,
+          kwargs={"sockets": [web_listener]},
+          daemon=True,
+        ),
+        Thread(
+          target=voice_input.collect_voice,
+          args=(listener, messages, stop),
+          daemon=True,
+        ),
+        Thread(
+          target=cron.collect_cron,
+          args=(scheduler, messages, stop),
+          daemon=True,
+        ),
+        Thread(
+          target=terminal.collect_terminal,
+          args=(sys.stdin.fileno(), messages, stop),
+          daemon=True,
+        ),
+      )
+      for worker in workers:
+        worker.start()
       try:
-        listener.listen()
-        listener.settimeout(TIMEOUT_SECONDS)
-        workers = (
-          Thread(
-            target=web_server.run,
-            kwargs={"sockets": [web_socket]},
-            daemon=True,
-          ),
-          Thread(
-            target=_collect_voice,
-            args=(listener, messages, stop),
-            daemon=True,
-          ),
-          Thread(
-            target=_collect_cron,
-            args=(scheduler, messages, stop),
-            daemon=True,
-          ),
-          Thread(
-            target=_collect_terminal,
-            args=(sys.stdin.fileno(), messages, stop),
-            daemon=True,
-          ),
-        )
-        for worker in workers:
-          worker.start()
-        try:
-          print("\n你好呀 我是 lota~\n", flush=True)
-          while True:
-            print(INPUT_PROMPT, end="", flush=True)
-            while all(worker.is_alive() for worker in workers):
-              try:
-                message = await asyncio.to_thread(
-                  messages.get, timeout=TIMEOUT_SECONDS,
-                )
-              except Empty:
-                continue
-              break
-            else:
-              raise RuntimeError("终端、网页、语音或定时输入线程已停止")
+        print("\n你好呀 我是 lota~\n", flush=True)
+        while True:
+          print(INPUT_PROMPT, end="", flush=True)
+          while all(worker.is_alive() for worker in workers):
+            try:
+              message = await asyncio.to_thread(
+                messages.get, timeout=TIMEOUT_SECONDS,
+              )
+            except Empty:
+              continue
+            break
+          else:
+            raise RuntimeError("终端、网页、语音或定时输入线程已停止")
 
-            await _reply(run_turn, message)
-        finally:
-          stop.set()
-          web_server.should_exit = True
-          web_worker, *other_workers = workers
-          web_worker.join()
-          for worker in other_workers:
-            worker.join(timeout=TIMEOUT_SECONDS)
+          await _reply(run_turn, message)
       finally:
-        path.unlink()
-
-
-def forward_transcription() -> None:
-  """转发 Handy 从标准输入提供的转写，不往标准输出写文字。"""
-  try:
-    data = sys.stdin.buffer.read(MAX_MESSAGE_BYTES + 1)
-    if len(data) > MAX_MESSAGE_BYTES:
-      raise ValueError(f"消息不能超过 {MAX_MESSAGE_BYTES} 个 UTF-8 字节")
-    if not data.decode("utf-8").strip():
-      raise ValueError("消息不能为空")
-
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-      connection.settimeout(TIMEOUT_SECONDS)
-      connection.connect(str(SOCKET_PATH))
-      connection.sendall(data)
-      connection.shutdown(socket.SHUT_WR)
-      with connection.makefile("rb") as stream:
-        response = stream.readline(len(BUSY) + 1)
-
-    if response == BUSY:
-      raise RuntimeError("语音后台队列已满，请稍后再试")
-    if response != ACK:
-      raise RuntimeError("语音后台未确认接收")
-  except (FileNotFoundError, ConnectionRefusedError):
-    print("语音后台未运行，请先启动 lota。", file=sys.stderr)
-  except TimeoutError:
-    print("等待语音后台回执超时。", file=sys.stderr)
-  except (OSError, RuntimeError, ValueError) as exc:
-    print(str(exc), file=sys.stderr)
-  # 即使投递失败也正常退出，避免 Handy 回退到粘贴原始转写。
+        stop.set()
+        web_server.should_exit = True
+        for worker in workers:
+          worker.join(timeout=TIMEOUT_SECONDS)
 
 
 def main() -> None:
   """启动语音服务，直到在播报之外按 Ctrl-C 或发生启动错误。"""
   try:
-    asyncio.run(_serve(SOCKET_PATH))
+    asyncio.run(_serve(voice_input.SOCKET_PATH))
   except KeyboardInterrupt:
     return
   except (OSError, RuntimeError, ValueError) as exc:

@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 
+MAX_MESSAGE_BYTES = 16_384
+TIMEOUT_SECONDS = 1
+
+
 class MsgType(Enum):
   """区分触发 Agent 回合的输入来源。"""
 
@@ -15,7 +19,7 @@ class MsgType(Enum):
 
 
 @dataclass(frozen=True)
-class QueuedMessage:
+class InputMessage:
   """保存一条待处理的 Agent 输入。
 
   Attributes:

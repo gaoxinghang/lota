@@ -1,17 +1,24 @@
 """提供网页聊天，将提示词入队并按请求编号回传回复。"""
 
+import socket
+from collections.abc import Generator
 from concurrent.futures import Future
-from pathlib import Path
+from contextlib import contextmanager
+from importlib.resources import files
 from queue import Full, Queue
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from lota.messages import MsgType, QueuedMessage
+from uvicorn import Config, Server
+from lota.messages import (
+  MAX_MESSAGE_BYTES, TIMEOUT_SECONDS, MsgType, InputMessage,
+)
 
 
 MAX_WEB_RESULTS = 64
+WEB_ADDRESS = ("127.0.0.1", 8765)
 
 
 class Prompt(BaseModel):
@@ -25,7 +32,7 @@ class Prompt(BaseModel):
 
 
 def build_web_app(
-  messages: Queue[QueuedMessage],
+  messages: Queue[InputMessage],
   max_message_bytes: int,
 ) -> FastAPI:
   """创建网页应用，不启动监听或消费队列。
@@ -37,7 +44,7 @@ def build_web_app(
   Returns:
       供主服务绑定到本机回环地址的 FastAPI 应用。
   """
-  page = Path(__file__).with_name("chat.html").read_text(encoding="utf-8")
+  page = (files("lota") / "chat.html").read_text(encoding="utf-8")
   replies: dict[str, Future[str | None]] = {}
   app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
   app.add_middleware(
@@ -65,7 +72,7 @@ def build_web_app(
     request_id = uuid4().hex
     reply: Future[str | None] = Future()
     try:
-      messages.put_nowait(QueuedMessage(text, MsgType.WEB, reply))
+      messages.put_nowait(InputMessage(text, MsgType.WEB, reply))
     except Full as exc:
       raise HTTPException(429, "队列已满，请稍后重试") from exc
     replies[request_id] = reply
@@ -91,3 +98,27 @@ def build_web_app(
     return {"status": "done", "reply": text}
 
   return app
+
+
+@contextmanager
+def open_web_server(
+  messages: Queue[InputMessage],
+) -> Generator[tuple[Server, socket.socket], None, None]:
+  """绑定本机网页地址并配置网页服务。
+
+  Args:
+      messages: 各输入来源共用的消息队列。
+
+  Yields:
+      未启动的网页服务和它的监听 socket。
+
+  Raises:
+      OSError: 无法绑定地址或读取网页文件。
+  """
+  with socket.create_server(WEB_ADDRESS) as listener:
+    server = Server(Config(
+      build_web_app(messages, MAX_MESSAGE_BYTES),
+      access_log=False, log_config=None, ws="none",
+      timeout_graceful_shutdown=TIMEOUT_SECONDS,
+    ))
+    yield server, listener
