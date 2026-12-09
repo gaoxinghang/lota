@@ -1,5 +1,6 @@
 """定义入队消息及其来源。"""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -20,9 +21,10 @@ class QueuedMessage:
   Attributes:
       text: 交给 Agent 的消息文字。
       source: 消息的输入来源。
-      request_id: 网页请求编号，其他来源为 None。
+      web_reply: 网页等待的回合结果；结果为 None 表示对话失败。
+          非网页消息不设置此项。
   """
 
   text: str
   source: MsgType
-  request_id: str | None = None
+  web_reply: Future[str | None] | None = None

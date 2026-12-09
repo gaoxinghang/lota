@@ -76,36 +76,43 @@ def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
   raise _PlaybackInterrupted
 
 
-async def _reply(run_turn: RunTurn, message: str, msg_type: MsgType) -> None:
-  """按来源显示输入，完成回合后显示并播报回复。
+async def _reply(run_turn: RunTurn, message: QueuedMessage) -> None:
+  """完成回合，回传网页结果，再播报非空回复。
 
   Args:
       run_turn: 执行 Agent 回合的异步函数。
-      message: 本轮输入文字。
-      msg_type: 输入来源；键盘文字由终端回显。
+      message: 本轮输入及可选的网页回传对象。
   """
-  if msg_type is not MsgType.TERMINAL:
-    print(message, flush=True)
+  if message.source is not MsgType.TERMINAL:
+    print(message.text, flush=True)
 
   try:
-    reply = await run_turn(message)
+    reply = await run_turn(message.text)
   except Exception as exc:
     print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
+    if message.web_reply is not None:
+      message.web_reply.set_result(None)
     return
 
-  if reply.strip():
+  has_reply = bool(reply.strip())
+  if has_reply:
     print(f"\n[lota] {reply}\n", flush=True)
-    previous_sigint = signal.getsignal(signal.SIGINT)
-    try:
-      signal.signal(signal.SIGINT, _interrupt_playback)
-      with redirect_stdout(StringIO()):
-        speak(reply)
-    except _PlaybackInterrupted:
-      print("[voice] 已停止播报", flush=True)
-    except Exception as exc:
-      print(f"[voice] 播报失败：{exc}", flush=True)
-    finally:
-      signal.signal(signal.SIGINT, previous_sigint)
+  if message.web_reply is not None:
+    message.web_reply.set_result(reply)
+  if not has_reply:
+    return
+
+  previous_sigint = signal.getsignal(signal.SIGINT)
+  try:
+    signal.signal(signal.SIGINT, _interrupt_playback)
+    with redirect_stdout(StringIO()):
+      speak(reply)
+  except _PlaybackInterrupted:
+    print("[voice] 已停止播报", flush=True)
+  except Exception as exc:
+    print(f"[voice] 播报失败：{exc}", flush=True)
+  finally:
+    signal.signal(signal.SIGINT, previous_sigint)
 
 
 def _receive(
@@ -265,7 +272,7 @@ async def _serve(path: Path) -> None:
             else:
               raise RuntimeError("终端、网页、语音或定时输入线程已停止")
 
-            await _reply(run_turn, message.text, message.source)
+            await _reply(run_turn, message)
         finally:
           stop.set()
           web_server.should_exit = True

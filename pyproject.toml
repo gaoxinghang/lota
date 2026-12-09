@@ -34,5 +34,8 @@ voice = [
 [tool.setuptools.packages.find]
 include = ["lota", "lota.*"]
 
+[tool.setuptools.package-data]
+lota = ["chat.html"]
+
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

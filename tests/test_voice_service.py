@@ -16,6 +16,7 @@ from queue import Queue
 from threading import Event
 from time import monotonic
 from unittest.mock import AsyncMock, patch
+from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
@@ -26,6 +27,7 @@ from lota.main import (
 )
 from lota.messages import MsgType, QueuedMessage
 from lota.tools.cron import CronScheduler
+from lota.web import build_web_app
 
 
 FAKE_SERVER = '''
@@ -282,7 +284,7 @@ class VoiceServiceTest(unittest.TestCase):
 
 
   def test_web_queues_during_playback_and_closes_on_exit(self):
-    """播报期间网页可入队，结束后按顺序播报并释放端口。"""
+    """网页在播报前拿到回复，播报期间仍可提交下一条。"""
     server = self._start()
     port = int((self.workdir / "web.port").read_text())
     client = HTTPConnection("127.0.0.1", port, timeout=3)
@@ -292,15 +294,32 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertEqual(page.status, 200)
     self.assertIn("给 Lota 发消息", page.read().decode())
 
-    self.assertFalse(self._forward("暂停播报").stderr)
+    client.request(
+      "POST", "/messages", json.dumps({"text": "暂停播报"}),
+      {"Content-Type": "application/json"},
+    )
+    result = client.getresponse()
+    self.assertEqual(result.status, 202)
+    first_id = json.load(result)["request_id"]
     self.assertEqual(self._read_line(server.stderr), "等待放行")
+    client.request("GET", f"/messages/{first_id}")
+    result = client.getresponse()
+    self.assertEqual(result.status, 200)
+    self.assertEqual(json.load(result), {"status": "done", "reply": "暂停播报"})
+
     client.request(
       "POST", "/messages", json.dumps({"text": "  最后一条  "}),
       {"Content-Type": "application/json"},
     )
     result = client.getresponse()
     self.assertEqual(result.status, 202)
-    self.assertTrue(json.load(result)["request_id"])
+    second_id = json.load(result)["request_id"]
+    self.assertNotEqual(first_id, second_id)
+    client.request("GET", f"/messages/{second_id}")
+    result = client.getresponse()
+    self.assertEqual(result.status, 200)
+    self.assertEqual(json.load(result), {"status": "pending"})
+    self.assertEqual(result.getheader("Cache-Control"), "no-store")
     client.close()
 
     output, playback = server.communicate(input="\n", timeout=5)
@@ -550,7 +569,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
       patch("builtins.print") as output,
     ):
       for message in ["第一条", "第二条", "第三条"]:
-        await _reply(run_turn, message, MsgType.VOICE)
+        await _reply(run_turn, QueuedMessage(message, MsgType.VOICE))
 
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),
@@ -559,3 +578,25 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     output.assert_any_call("\n[lota] 回复 2\n", flush=True)
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
+
+
+  async def test_web_turn_reports_failure_and_empty_reply(self):
+    """模型失败时通知对应网页；没有文字也结束等待。"""
+    messages = Queue()
+    run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), ""])
+    app = build_web_app(messages, 128)
+    with TestClient(app, base_url="http://localhost") as client:
+      failed = client.post("/messages", json={"text": "第一条"})
+      empty = client.post("/messages", json={"text": "第二条"})
+      self.assertEqual(failed.status_code, 202)
+      self.assertEqual(empty.status_code, 202)
+      failed_path = f'/messages/{failed.json()["request_id"]}'
+      empty_path = f'/messages/{empty.json()["request_id"]}'
+      await _reply(run_turn, messages.get_nowait())
+      self.assertEqual(client.get(failed_path).json()["status"], "error")
+      self.assertEqual(client.get(empty_path).json(), {"status": "pending"})
+      await _reply(run_turn, messages.get_nowait())
+      self.assertEqual(client.get(empty_path).json(), {
+        "status": "done", "reply": "",
+      })
+      self.assertEqual(client.get("/messages/unknown").status_code, 404)

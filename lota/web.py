@@ -1,59 +1,17 @@
-"""提供本机网页输入，将提示词投递到共享消息队列。"""
+"""提供网页聊天，将提示词入队并按请求编号回传回复。"""
 
+from concurrent.futures import Future
+from pathlib import Path
 from queue import Full, Queue
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from lota.messages import MsgType, QueuedMessage
 
 
-PAGE = """<!doctype html>
-<html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>给 Lota 发消息</title>
-<h1>给 Lota 发消息</h1>
-<form id="form">
-  <label for="prompt">提示词</label><br>
-  <textarea id="prompt" rows="5" required></textarea><br>
-  <button id="send">发送</button>
-</form>
-<p id="status" role="status"></p>
-<script>
-  const form = document.querySelector('#form');
-  const prompt = document.querySelector('#prompt');
-  const send = document.querySelector('#send');
-  const status = document.querySelector('#status');
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    send.disabled = true;
-    prompt.readOnly = true;
-    status.textContent = '发送中…';
-    try {
-      const response = await fetch('/messages', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text: prompt.value}),
-      });
-      if (response.ok) {
-        prompt.value = '';
-        status.textContent = '已排队';
-      } else {
-        const result = await response.json();
-        status.textContent = result.detail;
-      }
-    } catch {
-      status.textContent = '未收到确认，请检查服务状态。';
-    } finally {
-      send.disabled = false;
-      prompt.readOnly = false;
-      prompt.focus();
-    }
-  });
-</script>
-</html>"""
+MAX_WEB_RESULTS = 64
 
 
 class Prompt(BaseModel):
@@ -79,6 +37,8 @@ def build_web_app(
   Returns:
       供主服务绑定到本机回环地址的 FastAPI 应用。
   """
+  page = Path(__file__).with_name("chat.html").read_text(encoding="utf-8")
+  replies: dict[str, Future[str | None]] = {}
   app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
   app.add_middleware(
     TrustedHostMiddleware,
@@ -87,8 +47,8 @@ def build_web_app(
 
   @app.get("/")
   async def index() -> HTMLResponse:
-    """显示提示词输入页。"""
-    return HTMLResponse(PAGE)
+    """显示聊天页面。"""
+    return HTMLResponse(page)
 
   @app.post("/messages", status_code=202)
   async def submit(prompt: Prompt, request: Request) -> dict[str, str]:
@@ -103,10 +63,31 @@ def build_web_app(
       raise HTTPException(422, "提示词不能为空")
 
     request_id = uuid4().hex
+    reply: Future[str | None] = Future()
     try:
-      messages.put_nowait(QueuedMessage(text, MsgType.WEB, request_id))
+      messages.put_nowait(QueuedMessage(text, MsgType.WEB, reply))
     except Full as exc:
       raise HTTPException(429, "队列已满，请稍后重试") from exc
+    replies[request_id] = reply
+    if len(replies) > MAX_WEB_RESULTS:
+      del replies[next(iter(replies))]
     return {"request_id": request_id}
+
+  @app.get("/messages/{request_id}")
+  async def get_reply(request_id: str, response: Response) -> dict[str, str]:
+    """返回指定回合的等待状态、最终回复或失败提示。"""
+    response.headers["Cache-Control"] = "no-store"
+    reply = replies.get(request_id)
+    if reply is None:
+      raise HTTPException(
+        404, "找不到这条消息，可能是 Lota 已重启或结果不再保留。",
+        headers={"Cache-Control": "no-store"},
+      )
+    if not reply.done():
+      return {"status": "pending"}
+    text = reply.result()
+    if text is None:
+      return {"status": "error", "detail": "电脑处理失败，请看 Lota 终端。"}
+    return {"status": "done", "reply": text}
 
   return app
