@@ -11,11 +11,15 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app_session
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
+from prompt_toolkit.styles import Style
 from rich.console import Console
 from rich.text import Text
 from lota.messages import (
   MAX_MESSAGE_BYTES, TIMEOUT_SECONDS, MsgType, InputMessage,
 )
+
+
+INPUT_COLOR = "green"
 
 
 def collect_terminal(
@@ -40,6 +44,7 @@ def collect_terminal(
   session = PromptSession(
     "[输入] ", history=DummyHistory(), output=get_app_session().output,
     key_bindings=bindings,
+    style=Style.from_dict({"": f"ansi{INPUT_COLOR}", "prompt": "bold"}),
   )
   session.app.ttimeoutlen = session.app.timeoutlen = 0.1  # 区分 Esc 与组合键。
 
@@ -74,12 +79,25 @@ def collect_terminal(
         print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
 
 
-def print_reply(reply: str) -> None:
+def print_input(label: str, text: str) -> None:
+  """在终端以绿色显示输入。
+
+  Args:
+      label: 输入来源的标签。
+      text: 收到的输入原文。
+  """
+  Console(soft_wrap=True).print(
+    Text.assemble((label, f"bold {INPUT_COLOR}"), (f" {text}", INPUT_COLOR)),
+  )
+
+
+def print_reply(reply: str, *, label_color: str = "cyan") -> None:
   """显示带彩色标签的终端回复。
 
   Args:
-      reply: Agent 的最终回复原文。
+      reply: 要显示的正文。
+      label_color: [lota] 标签的颜色。
   """
   Console(soft_wrap=True).print(
-    Text.assemble("\n", ("[lota]", "bold cyan"), f" {reply}\n"),
+    Text.assemble("\n", ("[lota]", f"bold {label_color}"), f" {reply}\n"),
   )

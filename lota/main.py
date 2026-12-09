@@ -80,7 +80,7 @@ async def _reply(
       speak: 播报函数，未开启时为 None。
   """
   if message.source is not MsgType.TERMINAL:
-    print(f"{INPUT_LABELS[message.source]} {message.text}", flush=True)
+    terminal.print_input(INPUT_LABELS[message.source], message.text)
 
   try:
     reply = await run_turn(message.text)
@@ -88,7 +88,7 @@ async def _reply(
     task = asyncio.current_task()
     if task is not None and task.cancelling():
       raise  # 主任务被取消时继续退出，不当成本轮被取消。
-    print("[lota] 已取消当前任务", flush=True)
+    terminal.print_reply("已取消当前任务", label_color="red")
     reply = None
   except Exception as exc:
     if isinstance(exc, McpError):

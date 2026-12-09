@@ -606,6 +606,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.enterContext(patch.object(workspace, "WORKDIR", self.workdir))
     self.enterContext(patch("builtins.print"))
     self.display = self.enterContext(patch.object(terminal, "print_reply"))
+    self.display_input = self.enterContext(patch.object(terminal, "print_input"))
 
 
   async def test_voice_turn_uses_agent_tools_and_keeps_history(self):
@@ -643,7 +644,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),
     ])
-    output.assert_any_call("[语音] 第一条", flush=True)
+    self.display_input.assert_any_call("[语音]", "第一条")
     self.display.assert_any_call("回复 2")
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
@@ -656,11 +657,12 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
       (MsgType.CRON, "[定时]"),
       (MsgType.WEB, "[网页]"),
     ):
-      with self.subTest(source=source), patch("builtins.print") as output:
+      with self.subTest(source=source):
+        self.display_input.reset_mock()
         run_turn = AsyncMock(return_value="")
         await _reply(run_turn, InputMessage("测试输入", source))
 
-        output.assert_called_once_with(f"{label} 测试输入", flush=True)
+        self.display_input.assert_called_once_with(label, "测试输入")
         run_turn.assert_awaited_once_with("测试输入")
 
 
@@ -680,15 +682,13 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
   async def test_cancelled_turn_resolves_pending_web_reply(self):
     """取消网页发起的回合时，结束网页等待。"""
     reply = Future()
-    with patch("builtins.print") as output:
-      await _reply(
-        AsyncMock(side_effect=asyncio.CancelledError),
-        InputMessage("网页输入", MsgType.WEB, reply),
-      )
+    await _reply(
+      AsyncMock(side_effect=asyncio.CancelledError),
+      InputMessage("网页输入", MsgType.WEB, reply),
+    )
 
     self.assertIsNone(reply.result(timeout=0))
-    self.display.assert_not_called()
-    output.assert_any_call("[lota] 已取消当前任务", flush=True)
+    self.display.assert_called_once_with("已取消当前任务", label_color="red")
 
 
   async def test_service_cancellation_propagates(self):
