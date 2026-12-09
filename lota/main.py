@@ -2,7 +2,6 @@
 
 import asyncio
 import signal
-import sys
 from argparse import ArgumentParser
 from collections.abc import Callable, Coroutine
 from contextlib import AsyncExitStack, redirect_stdout
@@ -14,6 +13,7 @@ from types import FrameType
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
+from prompt_toolkit.patch_stdout import patch_stdout
 from lota import workspace
 from lota.agent import build_agent
 from lota.inputs import cron, terminal
@@ -23,7 +23,6 @@ from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
 
 
-INPUT_PROMPT = "[输入] "
 MAX_PENDING_MESSAGES = 8
 
 
@@ -87,7 +86,7 @@ async def _reply(
 
   has_reply = bool(reply.strip())
   if has_reply:
-    print(f"\n[lota] {reply}\n", flush=True)
+    terminal.print_reply(reply)
   if message.web_reply is not None:
     message.web_reply.set_result(reply)
   if not has_reply or speak is None:
@@ -118,6 +117,9 @@ async def _serve(
       use_web: 是否监听网页输入。
       use_handy: 是否监听 Handy 转写。
       speak: 播报函数，未开启时为 None。
+
+  Raises:
+      RuntimeError: 输入线程已停止。
   """
   async with AsyncExitStack() as sessions:
     if use_handy:
@@ -138,7 +140,7 @@ async def _serve(
     workers = [
       Thread(
         target=terminal.collect_terminal,
-        args=(sys.stdin.fileno(), messages, stop),
+        args=(messages, stop),
         daemon=True,
       ),
       Thread(
@@ -170,12 +172,13 @@ async def _serve(
         daemon=True,
       ))
 
+    print("\n你好呀 我是 lota~\n", flush=True)
+    sessions.enter_context(patch_stdout(raw=True))
+
     for worker in workers:
       worker.start()
     try:
-      print("\n你好呀 我是 lota~\n", flush=True)
       while True:
-        print(INPUT_PROMPT, end="", flush=True)
         while all(worker.is_alive() for worker in workers):
           try:
             message = await asyncio.to_thread(

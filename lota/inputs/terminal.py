@@ -1,44 +1,69 @@
-"""从交互终端接收文字并入队。"""
+"""读取终端输入并显示回复。"""
 
+import asyncio
 import os
+import signal
 import sys
 from queue import Full, Queue
-from select import select
 from threading import Event
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app_session
+from prompt_toolkit.history import DummyHistory
+from rich.console import Console
+from rich.text import Text
 from lota.messages import (
   MAX_MESSAGE_BYTES, TIMEOUT_SECONDS, MsgType, InputMessage,
 )
 
 
-def collect_terminal(
-  fd: int,
-  messages: Queue[InputMessage],
-  stop: Event,
-) -> None:
-  """从终端读取文字，队满时提示重试。
+def collect_terminal(messages: Queue[InputMessage], stop: Event) -> None:
+  """在后台维护输入框，使模型处理和语音播报期间仍能接收输入。
 
   Args:
-      fd: 终端输入的文件描述符。
       messages: 各输入来源共用的消息队列。
       stop: 服务停止事件。
   """
-  while not stop.is_set():
-    ready, _, _ = select([fd], [], [], TIMEOUT_SECONDS)
-    if not ready:
-      continue
+  session = PromptSession(
+    "[输入] ", history=DummyHistory(), output=get_app_session().output,
+  )
 
-    # 终端默认按行交付，直接读取，不经过 Python 的文本缓冲。
-    payload = os.read(fd, MAX_MESSAGE_BYTES)
-    if not payload:
-      return
-    try:
-      message = payload.decode("utf-8").strip()
-    except UnicodeDecodeError:
-      continue
-    if not message:
-      continue
+  async def exit_when_stopped() -> None:
+    """服务退出时结束等待，交还终端控制权。"""
+    while not stop.is_set():
+      await asyncio.sleep(TIMEOUT_SECONDS / 2)
+    session.app.exit(exception=EOFError)
 
-    try:
-      messages.put_nowait(InputMessage(message, MsgType.TERMINAL))
-    except Full:
-      print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
+  with asyncio.Runner() as runner:
+    while not stop.is_set():
+      try:
+        text = runner.run(session.prompt_async(
+          handle_sigint=False,
+          pre_run=lambda: session.app.create_background_task(
+            exit_when_stopped(),
+          ),
+        )).strip()
+      except EOFError:
+        return
+      except KeyboardInterrupt:
+        os.kill(os.getpid(), signal.SIGINT)  # 主线程决定停止播报或退出。
+        continue
+      if not text:
+        continue
+      if len(text.encode("utf-8")) > MAX_MESSAGE_BYTES:
+        print("[terminal] 输入超过长度限制", file=sys.stderr, flush=True)
+        continue
+      try:
+        messages.put_nowait(InputMessage(text, MsgType.TERMINAL))
+      except Full:
+        print("[terminal] 队列已满，请稍后重试", file=sys.stderr, flush=True)
+
+
+def print_reply(reply: str) -> None:
+  """显示带彩色标签的终端回复。
+
+  Args:
+      reply: Agent 的最终回复原文。
+  """
+  Console(soft_wrap=True).print(
+    Text.assemble("\n", ("[lota]", "bold cyan"), f" {reply}\n"),
+  )

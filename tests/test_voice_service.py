@@ -3,12 +3,14 @@
 import json
 import os
 import pty
+import re
 import select
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import termios
 import unittest
 from http.client import HTTPConnection
 from importlib.util import find_spec
@@ -23,7 +25,7 @@ from lota import workspace
 from lota.agent import build_agent
 from lota.inputs import handy, terminal
 from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
-from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
+from lota.messages import MsgType, InputMessage
 from lota.tools.cron import CronScheduler
 
 
@@ -81,9 +83,9 @@ def fake_speak(reply):
       cron_scheduled.set()
       if not cron_checked.wait(3):
         raise AssertionError("播报期间没有检查到期任务")
-    print("等待放行", file=sys.stderr, flush=True)
+    print("等待放行", file=sys.__stderr__, flush=True)
     sys.stdin.readline()
-  print(f"播报：{reply}", file=sys.stderr, flush=True)
+  print(f"播报：{reply}", file=sys.__stderr__, flush=True)
   if reply in {"最后一条", "定时任务", "接收期间到期"}:
     raise KeyboardInterrupt
 
@@ -112,8 +114,8 @@ def build_scheduler(path):
 if mode == "blocked_voice":
   handy._receive = slow_receive
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
-  # 播报测试用标准输入传递放行信号，不交给终端线程读取。
-  terminal.collect_terminal = lambda fd, messages, stop: stop.wait()
+  # 播报测试保留输入管道传递放行信号，单独替换终端输入。
+  terminal.collect_terminal = lambda messages, stop: stop.wait()
 
 agent = Mock(ainvoke=AsyncMock(side_effect=lambda state: state))
 mcp_name = os.getenv("LOTA_TEST_MCP")
@@ -198,7 +200,7 @@ class VoiceServiceTest(unittest.TestCase):
 
 
   def _start(self, stdin=subprocess.PIPE, stdout=subprocess.PIPE):
-    """启动后台；使用输出管道时等待并读走初始提示。"""
+    """启动后台；使用输出管道时等待并读走欢迎语。"""
     server = subprocess.Popen(
       self.server_command, cwd=self.workdir, env=self.env,
       stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
@@ -209,7 +211,6 @@ class VoiceServiceTest(unittest.TestCase):
       self.assertEqual(self._read_line(server.stdout), "")
       self.assertEqual(server.stdout.readline().strip(), "你好呀 我是 lota~")
       self.assertEqual(server.stdout.readline(), "\n")
-      self.assertEqual(server.stdout.read(len("[输入] ")), "[输入] ")
     return server
 
 
@@ -220,16 +221,18 @@ class VoiceServiceTest(unittest.TestCase):
     return stream.readline().strip()
 
 
-  def _read_terminal_prompt(self, fd):
-    """读取伪终端，直到出现下一个输入提示。"""
+  def _read_terminal_until(self, fd, expected):
+    """读取伪终端，忽略颜色和光标控制码，直到出现预期文字。"""
     deadline = monotonic() + 5
     output = bytearray()
-    suffix = "[输入] ".encode("utf-8")
-    while not output.endswith(suffix):
+    needle = expected.encode("utf-8")
+    while True:
+      visible = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output)
+      if needle in visible:
+        return visible.decode("utf-8", errors="replace")
       ready, _, _ = select.select([fd], [], [], max(0, deadline - monotonic()))
-      self.assertTrue(ready, f"等待输入提示超时：{output!r}")
+      self.assertTrue(ready, f"等待 {expected!r} 超时：{output!r}")
       output.extend(os.read(fd, 4096))
-    return output.decode("utf-8").replace("\r\n", "\n")
 
 
   def _stop(self, server):
@@ -270,30 +273,34 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertIn("语音后台未运行", result.stderr)
 
 
-  def test_terminal_and_voice_share_input_format(self):
-    """键盘和语音共用显示格式，回复后显示新的输入提示。"""
+  def test_terminal_preserves_draft_when_voice_reply_arrives(self):
+    """显示语音回复时保留中文草稿和光标，退出后还原终端。"""
     master, slave = pty.openpty()
     self.addCleanup(os.close, master)
     self.addCleanup(os.close, slave)
-    self.env["LOTA_TEST_TERMINAL"] = "1"
+    input_flags = termios.ICANON | termios.ECHO | termios.ISIG
+    original_mode = termios.tcgetattr(slave)[3] & input_flags
+    self.env.update(
+      TERM="xterm-256color", LOTA_TEST_TERMINAL="1", PROMPT_TOOLKIT_NO_CPR="1",
+    )
     server = self._start(stdin=slave, stdout=slave)
-    self.assertEqual(
-      self._read_terminal_prompt(master), "\n你好呀 我是 lota~\n\n[输入] ",
-    )
-    ready, _, _ = select.select([master], [], [], TIMEOUT_SECONDS + 0.2)
-    self.assertFalse(ready, "等待超时不应重复打印输入提示")
+    output = self._read_terminal_until(master, "[输入]")
+    self.assertIn("你好呀 我是 lota~", output)
 
-    os.write(master, "键盘输入\n".encode("utf-8"))
-    self.assertEqual(
-      self._read_terminal_prompt(master), "键盘输入\n\n[lota] 键盘输入\n\n[输入] ",
-    )
+    os.write(master, "键盘入".encode("utf-8") + b"\x1b[D")
+    self._read_terminal_until(master, "键盘入")
+    self.assertFalse(self._forward("语音输入").stderr)
+    self._read_terminal_until(master, "[lota] 语音输入")
+    self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
+
+    os.write(master, "输\r".encode("utf-8"))
+    self._read_terminal_until(master, "[lota] 键盘输入")
     self.assertEqual(self._read_line(server.stderr), "播报：键盘输入")
 
-    self.assertFalse(self._forward("语音输入").stderr)
-    self.assertEqual(
-      self._read_terminal_prompt(master), "语音输入\n\n[lota] 语音输入\n\n[输入] ",
-    )
-    self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
+    os.write(master, b"\x03")
+    server.wait(timeout=5)
+    self.assertEqual(server.returncode, 0)
+    self.assertEqual(termios.tcgetattr(slave)[3] & input_flags, original_mode)
 
 
   @requires_web
@@ -426,10 +433,8 @@ class VoiceServiceTest(unittest.TestCase):
     output, playback = server.communicate(input="\n", timeout=5)
     messages = ["暂停播报", *queued]
     self.assertEqual(
-      "[输入] " + output,
-      "".join(
-        f"[输入] {message}\n\n[lota] {message}\n\n" for message in messages
-      ),
+      output,
+      "".join(f"{message}\n\n[lota] {message}\n\n" for message in messages),
     )
     self.assertEqual(
       playback.splitlines(), [f"播报：{message}" for message in messages],
@@ -530,11 +535,11 @@ class InputQueueTest(unittest.TestCase):
   def test_terminal_message_has_terminal_type(self):
     """模拟终端送来一行文字，验证键盘来源标记。"""
     messages = Queue()
-    with (
-      patch.object(terminal, "select", return_value=([0], [], [])),
-      patch.object(terminal.os, "read", side_effect=[b"\n", b"keyboard\n", b""]),
-    ):
-      terminal.collect_terminal(0, messages, Event())
+    with patch.object(terminal, "PromptSession") as session:
+      session.return_value.prompt_async = AsyncMock(
+        side_effect=[" ", " keyboard ", EOFError],
+      )
+      terminal.collect_terminal(messages, Event())
     self.assertEqual(
       messages.get_nowait(), InputMessage("keyboard", MsgType.TERMINAL),
     )
@@ -551,6 +556,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.workdir.mkdir()
     self.enterContext(patch.object(workspace, "WORKDIR", self.workdir))
     self.enterContext(patch("builtins.print"))
+    self.display = self.enterContext(patch.object(terminal, "print_reply"))
 
 
   async def test_voice_turn_uses_agent_tools_and_keeps_history(self):
@@ -589,7 +595,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
       ("回复 2",), ("回复 3",),
     ])
     output.assert_any_call("第一条", flush=True)
-    output.assert_any_call("\n[lota] 回复 2\n", flush=True)
+    self.display.assert_any_call("回复 2")
     output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
 

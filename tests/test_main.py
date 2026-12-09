@@ -1,12 +1,14 @@
 """验证默认的终端与定时功能，以及可选功能开关。"""
 
 import os
+import pty
 import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from select import select
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from lota import main
@@ -60,18 +62,25 @@ class MainTest(unittest.TestCase):
       "* * * * *", "定时测试", recurring=False,
     )
     source = Path(__file__).resolve().parents[1]
-    read_fd, write_fd = os.pipe()
-    with os.fdopen(read_fd, "rb") as stdin, os.fdopen(write_fd, "wb") as writer:
-      writer.write("终端测试\n".encode("utf-8"))
-      writer.flush()  # 保持写端开启，不让终端线程提前读到 EOF。
-      result = subprocess.run(
-        [sys.executable, "-c", TERMINAL_SERVER], cwd=workdir,
-        env=os.environ | {"HOME": str(workdir), "PYTHONPATH": str(source)},
-        stdin=stdin, capture_output=True, encoding="utf-8", timeout=10,
-      )
+    master, slave = pty.openpty()
+    self.addCleanup(os.close, master)
+    self.addCleanup(os.close, slave)
+    os.write(master, "终端测试\n".encode("utf-8"))
+    result = subprocess.run(
+      [sys.executable, "-c", TERMINAL_SERVER], cwd=workdir,
+      env=os.environ | {
+        "HOME": str(workdir), "PYTHONPATH": str(source),
+        "TERM": "dumb", "PROMPT_TOOLKIT_NO_CPR": "1",
+      },
+      stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+      encoding="utf-8", timeout=10,
+    )
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertIn("[lota] 终端测试", result.stdout)
-    self.assertIn("[lota] 定时测试", result.stdout)
+    output = bytearray()
+    while select([master], [], [], 0)[0]:
+      output.extend(os.read(master, 4096))
+    self.assertIn("[lota] 终端测试".encode("utf-8"), output)
+    self.assertIn("[lota] 定时测试".encode("utf-8"), output)
     self.assertEqual(CronScheduler(cron_path).list_crons(),
                      "No scheduled cron jobs.")
     self.assertFalse((workdir / "Library").exists())
