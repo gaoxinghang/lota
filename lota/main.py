@@ -1,4 +1,4 @@
-"""接收终端输入、Handy 转写和定时消息，按顺序对话并播报。"""
+"""接收终端、网页、Handy 转写和定时消息，按顺序对话并播报。"""
 
 import asyncio
 import fcntl
@@ -19,6 +19,7 @@ from types import FrameType
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
+from uvicorn import Config, Server
 from lota import workspace
 from lota.agent import build_agent
 from lota.messages import MsgType, QueuedMessage
@@ -26,6 +27,7 @@ from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
 from lota.voice import speak
+from lota.web import build_web_app
 
 
 ACK = b"OK\n"
@@ -35,6 +37,7 @@ MAX_MESSAGE_BYTES = 16_384
 MAX_PENDING_MESSAGES = 8
 TIMEOUT_SECONDS = 1
 CRON_POLL_SECONDS = 1
+WEB_ADDRESS = ("127.0.0.1", 8765)
 SOCKET_PATH = Path.home() / "Library/Application Support/lota/voice.sock"
 
 
@@ -209,6 +212,12 @@ async def _serve(path: Path) -> None:
       agent = build_agent(model, scheduler, mcp_tools)
       run_turn = build_run_turn(agent)
       messages: Queue[QueuedMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
+      web_socket = sessions.enter_context(socket.create_server(WEB_ADDRESS))
+      web_server = Server(Config(
+        build_web_app(messages, MAX_MESSAGE_BYTES),
+        access_log=False, log_config=None, ws="none",
+        timeout_graceful_shutdown=TIMEOUT_SECONDS,
+      ))
       stop = Event()
       listener = sessions.enter_context(
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
@@ -218,6 +227,11 @@ async def _serve(path: Path) -> None:
         listener.listen()
         listener.settimeout(TIMEOUT_SECONDS)
         workers = (
+          Thread(
+            target=web_server.run,
+            kwargs={"sockets": [web_socket]},
+            daemon=True,
+          ),
           Thread(
             target=_collect_voice,
             args=(listener, messages, stop),
@@ -249,12 +263,15 @@ async def _serve(path: Path) -> None:
                 continue
               break
             else:
-              raise RuntimeError("终端输入、语音接收或定时检查线程已停止")
+              raise RuntimeError("终端、网页、语音或定时输入线程已停止")
 
             await _reply(run_turn, message.text, message.source)
         finally:
           stop.set()
-          for worker in workers:
+          web_server.should_exit = True
+          web_worker, *other_workers = workers
+          web_worker.join()
+          for worker in other_workers:
             worker.join(timeout=TIMEOUT_SECONDS)
       finally:
         path.unlink()

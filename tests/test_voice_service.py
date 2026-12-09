@@ -1,5 +1,6 @@
 """离线验证语音后台的本机通信和清理行为。"""
 
+import json
 import os
 import pty
 import select
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
 from queue import Queue
 from threading import Event
@@ -118,8 +120,20 @@ def load_workspace_tools(path, sessions):
   return mcp_tools
 
 
+create_server = main.socket.create_server
+
+
+def create_test_server(address):
+  """把系统分配的端口写到临时工作目录，供 HTTP 测试连接。"""
+  listener = create_server(address)
+  Path("web.port").write_text(str(listener.getsockname()[1]))
+  return listener
+
+
+main.WEB_ADDRESS = ("127.0.0.1", 0)
 main.speak = fake_speak
 with (
+  patch.object(main.socket, "create_server", create_test_server),
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
   patch.object(main, "load_tools", side_effect=load_workspace_tools),
@@ -265,6 +279,36 @@ class VoiceServiceTest(unittest.TestCase):
       self._read_terminal_prompt(master), "语音输入\n\n[lota] 语音输入\n\n[输入] ",
     )
     self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
+
+
+  def test_web_queues_during_playback_and_closes_on_exit(self):
+    """播报期间网页可入队，结束后按顺序播报并释放端口。"""
+    server = self._start()
+    port = int((self.workdir / "web.port").read_text())
+    client = HTTPConnection("127.0.0.1", port, timeout=3)
+    self.addCleanup(client.close)
+    client.request("GET", "/")
+    page = client.getresponse()
+    self.assertEqual(page.status, 200)
+    self.assertIn("给 Lota 发消息", page.read().decode())
+
+    self.assertFalse(self._forward("暂停播报").stderr)
+    self.assertEqual(self._read_line(server.stderr), "等待放行")
+    client.request(
+      "POST", "/messages", json.dumps({"text": "  最后一条  "}),
+      {"Content-Type": "application/json"},
+    )
+    result = client.getresponse()
+    self.assertEqual(result.status, 202)
+    self.assertTrue(json.load(result)["request_id"])
+    client.close()
+
+    output, playback = server.communicate(input="\n", timeout=5)
+    self.assertEqual(server.returncode, 0, playback)
+    self.assertIn("[lota] 最后一条", output)
+    self.assertEqual(playback.splitlines(), ["播报：暂停播报", "播报：最后一条"])
+    with socket.create_server((client.host, client.port)):
+      pass
 
 
   def test_refuses_second_server(self):
