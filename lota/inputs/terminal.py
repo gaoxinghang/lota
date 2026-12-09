@@ -44,7 +44,7 @@ def collect_terminal(
   session = PromptSession(
     "[输入] ", history=DummyHistory(), output=get_app_session().output,
     key_bindings=bindings,
-    style=Style.from_dict({"": f"ansi{INPUT_COLOR}", "prompt": "bold"}),
+    style=Style.from_dict({"prompt": f"bold ansi{INPUT_COLOR}"}),
   )
   session.app.ttimeoutlen = session.app.timeoutlen = 0.1  # 区分 Esc 与组合键。
 
@@ -80,14 +80,14 @@ def collect_terminal(
 
 
 def print_input(label: str, text: str) -> None:
-  """在终端以绿色显示输入。
+  """在终端显示带绿色来源标签的输入。
 
   Args:
       label: 输入来源的标签。
       text: 收到的输入原文。
   """
   Console(soft_wrap=True).print(
-    Text.assemble((label, f"bold {INPUT_COLOR}"), (f" {text}", INPUT_COLOR)),
+    Text.assemble((label, f"bold {INPUT_COLOR}"), f" {text}"),
   )
 
 
