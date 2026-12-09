@@ -1,12 +1,13 @@
-"""接收终端、网页、Handy 转写和定时消息，按顺序对话并播报。"""
+"""接收终端输入和定时任务，可按需开启其他输入和语音播报。"""
 
 import asyncio
 import signal
 import sys
+from argparse import ArgumentParser
 from collections.abc import Callable, Coroutine
 from contextlib import AsyncExitStack, redirect_stdout
+from importlib.util import find_spec
 from io import StringIO
-from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from types import FrameType
@@ -15,13 +16,11 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
 from lota.agent import build_agent
-from lota.inputs import cron, terminal, voice as voice_input, web
-from lota.inputs.voice import forward_transcription as forward_transcription
+from lota.inputs import cron, terminal
 from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
 from lota.model import build_model
 from lota.tools.cron import CronScheduler
 from lota.tools.mcp import load_tools
-from lota.voice import speak
 
 
 INPUT_PROMPT = "[输入] "
@@ -63,12 +62,17 @@ def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
   raise _PlaybackInterrupted
 
 
-async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
-  """完成回合，回传网页结果，再播报非空回复。
+async def _reply(
+  run_turn: RunTurn,
+  message: InputMessage,
+  speak: Callable[[str], None] | None = None,
+) -> None:
+  """完成回合，回传网页结果，开启播报时播放非空回复。
 
   Args:
       run_turn: 执行 Agent 回合的异步函数。
       message: 本轮输入及可选的网页回传对象。
+      speak: 播报函数，未开启时为 None。
   """
   if message.source is not MsgType.TERMINAL:
     print(message.text, flush=True)
@@ -86,7 +90,7 @@ async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
     print(f"\n[lota] {reply}\n", flush=True)
   if message.web_reply is not None:
     message.web_reply.set_result(reply)
-  if not has_reply:
+  if not has_reply or speak is None:
     return
 
   previous_sigint = signal.getsignal(signal.SIGINT)
@@ -102,73 +106,127 @@ async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
     signal.signal(signal.SIGINT, previous_sigint)
 
 
-async def _serve(path: Path) -> None:
-  """启动四种输入，按入队顺序完成对话和播报。"""
-  with voice_input.lock_voice_socket(path):
-    async with AsyncExitStack() as sessions:
-      scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
-      model = build_model()
-      mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
-      agent = build_agent(model, scheduler, mcp_tools)
-      run_turn = build_run_turn(agent)
+async def _serve(
+  *,
+  use_web: bool,
+  use_handy: bool,
+  speak: Callable[[str], None] | None,
+) -> None:
+  """启动终端、定时检查和指定的输入，按入队顺序完成对话。
 
-      messages: Queue[InputMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
-      web_server, web_listener = sessions.enter_context(
+  Args:
+      use_web: 是否监听网页输入。
+      use_handy: 是否监听 Handy 转写。
+      speak: 播报函数，未开启时为 None。
+  """
+  async with AsyncExitStack() as sessions:
+    if use_handy:
+      from lota.inputs import handy
+
+      sessions.enter_context(handy.lock_voice_socket(handy.SOCKET_PATH))
+
+    scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
+    model = build_model()
+    mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
+    agent = build_agent(
+      model, scheduler, mcp_tools, speak_replies=speak is not None,
+    )
+    run_turn = build_run_turn(agent)
+
+    messages: Queue[InputMessage] = Queue(maxsize=MAX_PENDING_MESSAGES)
+    stop = Event()
+    workers = [
+      Thread(
+        target=terminal.collect_terminal,
+        args=(sys.stdin.fileno(), messages, stop),
+        daemon=True,
+      ),
+      Thread(
+        target=cron.collect_cron,
+        args=(scheduler, messages, stop),
+        daemon=True,
+      ),
+    ]
+
+    web_server = None
+    if use_web:
+      from lota.inputs import web
+
+      web_server, listener = sessions.enter_context(
         web.open_web_server(messages),
       )
-      listener = sessions.enter_context(voice_input.open_voice_listener(path))
-      stop = Event()
-      workers = (
-        Thread(
-          target=web_server.run,
-          kwargs={"sockets": [web_listener]},
-          daemon=True,
-        ),
-        Thread(
-          target=voice_input.collect_voice,
-          args=(listener, messages, stop),
-          daemon=True,
-        ),
-        Thread(
-          target=cron.collect_cron,
-          args=(scheduler, messages, stop),
-          daemon=True,
-        ),
-        Thread(
-          target=terminal.collect_terminal,
-          args=(sys.stdin.fileno(), messages, stop),
-          daemon=True,
-        ),
+      workers.append(Thread(
+        target=web_server.run,
+        kwargs={"sockets": [listener]},
+        daemon=True,
+      ))
+    if use_handy:
+      listener = sessions.enter_context(
+        handy.open_voice_listener(handy.SOCKET_PATH),
       )
-      for worker in workers:
-        worker.start()
-      try:
-        print("\n你好呀 我是 lota~\n", flush=True)
-        while True:
-          print(INPUT_PROMPT, end="", flush=True)
-          while all(worker.is_alive() for worker in workers):
-            try:
-              message = await asyncio.to_thread(
-                messages.get, timeout=TIMEOUT_SECONDS,
-              )
-            except Empty:
-              continue
-            break
-          else:
-            raise RuntimeError("终端、网页、语音或定时输入线程已停止")
+      workers.append(Thread(
+        target=handy.collect_voice,
+        args=(listener, messages, stop),
+        daemon=True,
+      ))
 
-          await _reply(run_turn, message)
-      finally:
-        stop.set()
+    for worker in workers:
+      worker.start()
+    try:
+      print("\n你好呀 我是 lota~\n", flush=True)
+      while True:
+        print(INPUT_PROMPT, end="", flush=True)
+        while all(worker.is_alive() for worker in workers):
+          try:
+            message = await asyncio.to_thread(
+              messages.get, timeout=TIMEOUT_SECONDS,
+            )
+          except Empty:
+            continue
+          break
+        else:
+          raise RuntimeError("输入线程已停止")
+
+        await _reply(run_turn, message, speak)
+    finally:
+      stop.set()
+      if web_server is not None:
         web_server.should_exit = True
-        for worker in workers:
-          worker.join(timeout=TIMEOUT_SECONDS)
+      for worker in workers:
+        worker.join(timeout=TIMEOUT_SECONDS)
 
 
-def main() -> None:
-  """启动语音服务，直到在播报之外按 Ctrl-C 或发生启动错误。"""
+def main(argv: list[str] | None = None) -> None:
+  """解析启动选项，默认启用终端输入和定时任务。
+
+  Args:
+      argv: 不含命令名的参数；为 None 时读取命令行。
+  """
+  parser = ArgumentParser(description="Lota 默认开启终端输入和定时任务。")
+  parser.add_argument("--web", action="store_true", help="开启网页输入")
+  parser.add_argument("--handy", action="store_true", help="开启 Handy 语音输入")
+  parser.add_argument("--speak", action="store_true", help="开启本地语音播报")
+  args = parser.parse_args(argv)
+
+  for enabled, flag, extra, modules in (
+    (args.web, "--web", "web", ("fastapi", "uvicorn")),
+    (args.speak, "--speak", "voice", ("mlx_audio", "sounddevice")),
+  ):
+    if enabled and any(find_spec(module) is None for module in modules):
+      parser.error(f"{flag} 缺少依赖，请安装：pip install '.[{extra}]'")
+
+  play_reply = None
+  if args.speak:
+    from lota.voice import speak
+
+    play_reply = speak
+
   try:
-    asyncio.run(_serve(voice_input.SOCKET_PATH))
+    asyncio.run(_serve(
+      use_web=args.web,
+      use_handy=args.handy,
+      speak=play_reply,
+    ))
   except KeyboardInterrupt:
     return
   except (OSError, RuntimeError, ValueError) as exc:

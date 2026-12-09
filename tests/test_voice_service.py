@@ -15,13 +15,13 @@ from pathlib import Path
 from queue import Queue
 from threading import Event
 from time import monotonic
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.inputs import terminal, voice as voice_input
+from lota.inputs import handy, terminal
 from lota.inputs.web import build_web_app
 from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
 from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
@@ -31,13 +31,14 @@ from lota.tools.cron import CronScheduler
 FAKE_SERVER = '''
 import os
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from lota import main
-from lota.inputs import terminal, voice as voice_input, web
-from lota.tools.cron import CronScheduler
+from lota import main, voice
+from lota.inputs import handy, terminal, web
+from lota.tools import cron as cron_tools
 
 
 cron_scheduled = Event()
@@ -47,7 +48,7 @@ resume_cron = Event()
 mode = os.getenv("LOTA_TEST_CRON")
 
 
-class ObservedScheduler(CronScheduler):
+class ObservedScheduler(cron_tools.CronScheduler):
   """记录登记后的首次检查，也可模拟耗时检查。"""
 
   def enqueue_due_jobs(self, moment, messages):
@@ -83,7 +84,7 @@ def fake_speak(reply):
     raise KeyboardInterrupt
 
 
-real_receive = voice_input._receive
+real_receive = handy._receive
 
 
 def slow_receive(connection, messages):
@@ -105,7 +106,7 @@ def build_scheduler(path):
 
 
 if mode == "blocked_voice":
-  voice_input._receive = slow_receive
+  handy._receive = slow_receive
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
   # 播报测试用标准输入传递放行信号，不交给终端线程读取。
   terminal.collect_terminal = lambda fd, messages, stop: stop.wait()
@@ -132,13 +133,16 @@ def create_test_server(address):
 
 
 web.WEB_ADDRESS = ("127.0.0.1", 0)
-main.speak = fake_speak
 with (
   patch.object(web.socket, "create_server", create_test_server),
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
   patch.object(main, "load_tools", side_effect=load_workspace_tools),
   patch.object(main, "CronScheduler", side_effect=build_scheduler),
+  patch.object(voice, "speak", fake_speak),
+  patch.object(main, "find_spec", side_effect=lambda name: (
+    object() if name in {"mlx_audio", "sounddevice"} else find_spec(name)
+  )),
 ):
   main.main()
 '''
@@ -160,14 +164,17 @@ class VoiceServiceTest(unittest.TestCase):
       "PYTHONPATH": os.pathsep.join(filter(None, (source_dir, python_path))),
     }
     self.path = Path(home.name) / "Library/Application Support/lota/voice.sock"
-    self.server_command = [sys.executable, "-c", FAKE_SERVER]
+    self.server_command = [
+      sys.executable, "-c", FAKE_SERVER,
+      "--web", "--handy", "--speak",
+    ]
 
 
   def _forward(self, message):
     """像 Handy 一样把转写放进钩子的标准输入。"""
     return subprocess.run(
       [sys.executable, "-c", (
-        "from lota.main import forward_transcription; "
+        "from lota.inputs.handy import forward_transcription; "
         "forward_transcription()"
       )],
       input=message, env=self.env, capture_output=True,
@@ -505,7 +512,7 @@ class InputQueueTest(unittest.TestCase):
     with connection, client:
       client.sendall("语音输入".encode("utf-8"))
       client.shutdown(socket.SHUT_WR)
-      voice_input._receive(connection, messages)
+      handy._receive(connection, messages)
     self.assertEqual(
       messages.get_nowait(), InputMessage("语音输入", MsgType.VOICE),
     )
@@ -564,13 +571,10 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     run_turn = AsyncMock(
       side_effect=[RuntimeError("模型错误"), "回复 2", "回复 3"],
     )
-    with (
-      patch("lota.main.speak", side_effect=[OSError("声卡错误"), None])
-      as speak,
-      patch("builtins.print") as output,
-    ):
+    speak = Mock(side_effect=[OSError("声卡错误"), None])
+    with patch("builtins.print") as output:
       for message in ["第一条", "第二条", "第三条"]:
-        await _reply(run_turn, InputMessage(message, MsgType.VOICE))
+        await _reply(run_turn, InputMessage(message, MsgType.VOICE), speak)
 
     self.assertEqual([call.args for call in speak.call_args_list], [
       ("回复 2",), ("回复 3",),

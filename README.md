@@ -1,7 +1,7 @@
 # lota
 
-基于 LangChain 的语音助手，支持终端打字、工具调用、MCP、按需技能加载、
-跨会话记忆和定时计划。
+基于 LangChain 的本地助手，默认支持终端对话和定时计划。支持工具调用、MCP、
+按需技能加载和跨会话记忆，也可按需启用网页、Handy 语音输入和语音播报。
 
 模型决定是否调用工具，`create_agent` 负责分发工具并回传结果；
 没有工具调用就结束本轮。工具日志和权限检查通过 `wrap_tool_call` 中间件接入。
@@ -16,10 +16,10 @@
 - `lota/workspace.py`：保存启动时的工作目录。
 - `lota/middleware/memory/`：s09 的记忆存储、召回、提取和整理。
 - `lota/agent.py`：通过 `create_agent` 注册工具和中间件，配置串行执行。
-- `lota/main.py`：启动四种输入，消费共享队列，按顺序执行 Agent 回合。
+- `lota/main.py`：解析启动选项，消费消息队列，按顺序执行 Agent 回合。
 - `lota/inputs/terminal.py`：把终端键盘输入放入队列。
 - `lota/inputs/web.py`：接收网页输入并提供回复查询，页面在 `lota/chat.html`。
-- `lota/inputs/voice.py`：通过本机 Unix socket 接收 Handy 语音转写。
+- `lota/inputs/handy.py`：通过本机 Unix socket 接收 Handy 语音转写。
 - `lota/inputs/cron.py`：检查到期计划并入队，计划由 `lota/tools/cron.py` 管理。
 - `lota/voice.py`：用 Breeze TTS 2 在本机播报最终回复。
 
@@ -30,7 +30,7 @@
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e .
+python -m pip install .
 cp .env.example .env
 ```
 
@@ -51,18 +51,33 @@ cp .env.example .env
 使用兼容服务时，填写其 `BASE_URL`、密钥及模型名称，
 并确保服务支持 OpenAI 格式的工具调用。
 
+运行 `lota` 后，默认接收终端输入并检查定时计划，不监听网页或 Handy，也不播报。
+定时任务和 MCP 的依赖随基础安装提供。以下功能按需安装和开启：
+
+| 功能 | 安装命令 | 启动命令 |
+| --- | --- | --- |
+| 网页输入 | `pip install '.[web]'` | `lota --web` |
+| Handy 语音输入 | 无需额外 Python 包，单独安装和配置 Handy | `lota --handy` |
+| 本地语音播报 | `pip install '.[voice]'`（Apple Silicon Mac） | `lota --speak` |
+
+开关可以组合，终端和定时任务始终启用。例如，`pip install '.[web]'` 后运行
+`lota --web --handy`，会额外开启网页和 Handy 输入，但不播报。
+使用 `lota --help` 查看选项。
+
 ## 终端输入
 
 在项目根目录的终端中运行 `lota`，看到 `[输入]` 后打字，按回车发送。
 键盘、网页、语音和定时消息都显示为 `[输入] 文字`，回复显示为 `[lota] 文字`。
 空行会跳过，队满时会提示重新发送。打字时若恰好遇到后台输出，文字可能混在一起。
-键盘输入无需配置 Handy。回复会先显示在终端，配置好 Breeze 后也会播报。
+键盘输入无需配置 Handy。回复先显示在终端；只有指定 `--speak` 且配置好
+Breeze 才会播报。
 
 要用语音交互，再按下面的说明配置 Breeze 和 Handy。
 
 ## 网页输入
 
-运行 `lota` 后，在本机浏览器打开 <http://127.0.0.1:8765/>。
+安装 `pip install '.[web]'` 后，运行 `lota --web`，在本机浏览器打开
+<http://127.0.0.1:8765/>。MCP 会间接安装 Uvicorn，但仅安装它不会开启网页。
 手机可通过已配置的 Tailscale Serve 地址打开同一页面。
 发送后网页会等待电脑回复；回复显示在终端时，也会出现在发送消息的网页，
 不用等到语音播完。其他输入来源的回复不会出现在网页上。
@@ -77,11 +92,12 @@ cp .env.example .env
 Apple Silicon Mac 可在同一个 Python 环境中安装语音依赖：
 
 ```sh
-python -m pip install -e '.[voice]'
+python -m pip install '.[voice]'
 ```
 
 在项目的 `.env` 中填写 `LOTA_VOICE_REFERENCE`（本地参考 WAV 路径，
-支持 `~`）和 `LOTA_VOICE_TRANSCRIPT`（参考音频的逐字台词）。
+支持 `~`）和 `LOTA_VOICE_TRANSCRIPT`（参考音频的逐字台词），然后运行 `lota --speak`。
+此开关不启用语音输入。
 
 Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下载。
 之后在本机合成，参考音频不会作为语音请求发送到云端。模型在第一次
@@ -96,6 +112,7 @@ Breeze TTS 2 的 MLX 4-bit 权重首次使用时可能需要从 Hugging Face 下
    并把粘贴方式设为「无（None）」。
 2. 在刚才安装 lota 的 Python 环境里运行以下命令，创建 Handy 转写钩子。
    如果之前链接到了 `lota-transcription`，先移走旧链接，再创建新钩子。
+   如果已有钩子从 `lota.main` 导入，请改成从 `lota.inputs.handy` 导入。
 
 ```sh
 hooks="$HOME/Library/Application Support/com.pais.handy/hooks"
@@ -105,16 +122,15 @@ mkdir -p "$hooks"
   cat > "$hooks/transcription" <<EOF
 #!/bin/sh
 exec "$(command -v python)" -c \\
-  'from lota.main import forward_transcription; forward_transcription()'
+  'from lota.inputs.handy import forward_transcription; forward_transcription()'
 EOF
 ) && chmod +x "$hooks/transcription"
 ```
 
-3. 在项目根目录运行 `lota`（也可以用 `python -m lota.main`）。
-   看到「你好呀 我是 lota~」后，按住 `Fn` 说话，松开后听回复。
-   终端显示转写文字、最终回复和日志；工具调用不需要在终端审批。
-   最终回复先显示再播报。播报时按 `Ctrl+C` 只停止本次语音，保留文字回复
-   和对话历史；不在播报时按 `Ctrl+C` 退出 Lota。
+3. 在项目根目录运行 `lota --handy`。看到「你好呀 我是 lota~」后，
+   按住 `Fn` 说话，松开后在终端看回复。终端显示转写文字、最终回复和日志；
+   工具调用不需要在终端审批。想听回复就再加 `--speak`。播报时按 `Ctrl+C`
+   只停止本次语音，保留文字回复和对话历史；不在播报时按 `Ctrl+C` 退出 Lota。
 
 钩子用 `~/Library/Application Support/lota/voice.sock` 把转写交给语音队列，
 不监听网络端口，不向当前窗口粘贴文字。队满或服务未运行时，钩子只输出错误
@@ -128,7 +144,7 @@ EOF
 
 ```text
 终端输入 / 网页输入 / 语音转写 / 定时任务 → 消息队列 → 模型回复
-  ├→ 无工具调用 → 显示并播报回复，等待下一轮输入
+  ├→ 无工具调用 → 显示回复（可选播报），等待下一轮输入
   └→ 有工具调用 → 执行工具 → 追加工具结果 → 再问模型
 ```
 
@@ -146,8 +162,8 @@ EOF
 `messages` 更新历史。同批工具依次执行，不并发操作文件。
 未知工具、参数校验和常见工具错误会作为工具结果回传，让模型调整调用。
 
-语音服务复用一个事件循环，通过 `ainvoke` 逐轮运行 Agent，
-每轮结束后同步播报，再处理下一条消息。同步工具由框架在线程池执行。
+主服务复用一个事件循环，通过 `ainvoke` 逐轮运行 Agent。开启播报后，
+每轮会等播报结束再处理下一条消息。同步工具由框架在线程池执行。
 
 模型提供方固定为 `openai`，无需配置 `MODEL_PROVIDER`。
 切换 OpenAI 兼容服务只需修改连接配置和模型名称，不改 Agent 配置。
@@ -178,8 +194,8 @@ EOF
 
 ## MCP 工具
 
-Lota 启动时读取当前工作目录下的 `mcp.json`，文件不存在就不启用 MCP。
-从本仓库运行时，请在项目根目录启动。
+MCP 随基础安装提供，无需额外安装或指定启动开关。Lota 启动时读取当前工作目录下
+的 `mcp.json`；没有配置文件就不连接 MCP 服务。请在项目根目录启动。
 `mcpServers` 下可配置多个服务；每项的 `tools` 只列出要提供给模型的工具原名。
 注册后的名称形如 `mcp_playwright_browser_snapshot`。同一个服务的会话跨回合
 保留，退出时关闭；启动时连不上某个服务会记录警告，不影响其他服务和内置工具。
@@ -198,11 +214,10 @@ Lota 启动时读取当前工作目录下的 `mcp.json`，文件不存在就不�
 Playwright MCP Bridge 扩展。启动 Lota 的终端需要继承
 `PLAYWRIGHT_MCP_EXTENSION_TOKEN`，不用复制到 JSON 文件。
 
-在项目根目录安装更新后的依赖，并把 [配置示例](mcp.json.example) 复制为
-本地配置。`mcp.json` 默认不提交到 Git：
+在项目根目录把 [配置示例](mcp.json.example) 复制为本地配置。
+`mcp.json` 默认不提交到 Git：
 
 ```sh
-python -m pip install -e .
 cp -n mcp.json.example mcp.json
 ```
 
@@ -325,13 +340,13 @@ description: 审查代码改动并找出回归风险。
 
 ## 定时计划（s12）
 
-Agent 可以用 `schedule_cron`、`list_crons`、`cancel_cron` 登记、查看和取消
-定时计划。五段式 Cron 表达式必须五个字段全部匹配，例如 `0 9 1 * 1` 只在
+启动 `lota` 后，Agent 可以用 `schedule_cron`、`list_crons`、`cancel_cron`
+登记、查看和取消定时计划。五段式 Cron 表达式必须五个字段全部匹配，例如 `0 9 1 * 1` 只在
 1 号恰好是周一时，于 09:00 匹配。
 
-终端、网页、语音和定时检查各用一个线程，共用一个最多积压 8 条消息的队列。
+每种已开启的输入各用一个线程，共用一个最多积压 8 条消息的队列。
 定时线程约每秒检查一次，队列满时下次再试。主线程按入队顺序交给同一个 Agent，
-四种输入共用对话历史，回复都先显示再播报。
+各输入共用对话历史，回复都先显示；指定 `--speak` 时也会播报。
 定时计划保存在项目根目录的 `.cron.json`，默认不提交到 Git。
 从同一工作目录重新启动后，原有计划自动恢复；取消的计划和已经入队的
 一次性计划不会恢复。周期计划重启后也不会在同一分钟重复入队。
@@ -365,9 +380,10 @@ MCP 测试使用本地替身服务器验证工具发现、调用和跨回合会�
 并验证网页能在播报结束前拿到对应的回复。
 Cron 单元测试使用固定时间验证五字段匹配、同一分钟去重和取消，不依赖真实时钟。
 
-如果项目依赖有变动，先在虚拟环境里重跑 `python -m pip install -e .`。
+在虚拟环境中安装测试覆盖到的可选依赖再运行。播报测试使用替身，不需要 MLX。
 
 ```sh
+python -m pip install -e '.[web]'
 python -m unittest discover -s tests -v
 ```
 
