@@ -41,6 +41,11 @@ def collect_terminal(
     """通知服务取消当前回合，不修改编辑中的文字。"""
     on_escape()
 
+  @bindings.add("c-c")
+  def interrupt(_event: KeyPressEvent) -> None:
+    """通知主线程停止播报或退出，不关闭输入框。"""
+    os.kill(os.getpid(), signal.SIGINT)
+
   session = PromptSession(
     "[输入] ", history=DummyHistory(), output=get_app_session().output,
     key_bindings=bindings,
@@ -52,6 +57,7 @@ def collect_terminal(
     """服务退出时结束等待，交还终端控制权。"""
     while not stop.is_set():
       await asyncio.sleep(TIMEOUT_SECONDS / 2)
+    session.app.erase_when_done = True
     session.app.exit(exception=EOFError)
 
   with asyncio.Runner() as runner:
@@ -65,9 +71,6 @@ def collect_terminal(
         )).strip()
       except EOFError:
         return
-      except KeyboardInterrupt:
-        os.kill(os.getpid(), signal.SIGINT)  # 主线程决定停止播报或退出。
-        continue
       if not text:
         continue
       if len(text.encode("utf-8")) > MAX_MESSAGE_BYTES:

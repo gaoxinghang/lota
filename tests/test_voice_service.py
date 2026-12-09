@@ -40,6 +40,7 @@ requires_web = unittest.skipUnless(
 FAKE_SERVER = '''
 import asyncio
 import os
+import signal
 import sys
 from contextlib import nullcontext
 from importlib.util import find_spec
@@ -89,7 +90,10 @@ def fake_speak(reply):
       if not cron_checked.wait(3):
         raise AssertionError("播报期间没有检查到期任务")
     print("等待放行", file=sys.__stderr__, flush=True)
-    sys.stdin.readline()
+    if sys.stdin.isatty():
+      signal.pause()
+    else:
+      sys.stdin.readline()
   print(f"播报：{reply}", file=sys.__stderr__, flush=True)
   if reply in {"最后一条", "定时任务", "接收期间到期"}:
     raise KeyboardInterrupt
@@ -232,6 +236,19 @@ class VoiceServiceTest(unittest.TestCase):
       self.assertEqual(server.stdout.readline().strip(), "你好呀 我是 lota~")
       self.assertEqual(server.stdout.readline(), "\n")
     return server
+
+
+  def _start_terminal(self):
+    """在伪终端启动服务，等到输入框就绪。"""
+    master, slave = pty.openpty()
+    self.addCleanup(os.close, master)
+    self.addCleanup(os.close, slave)
+    self.env.update(
+      TERM="xterm-256color", LOTA_TEST_TERMINAL="1", PROMPT_TOOLKIT_NO_CPR="1",
+    )
+    server = self._start(stdin=slave, stdout=slave)
+    self._read_terminal_until(master, "[输入]")
+    return server, master
 
 
   def _read_line(self, stream):
@@ -505,10 +522,30 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertIn("[voice] 已停止播报", output)
 
 
+  def test_terminal_interrupt_preserves_draft_during_playback(self):
+    """播报时按 Ctrl+C 只停播报，已有草稿仍能发送。"""
+    server, master = self._start_terminal()
+    self.assertFalse(self._forward("暂停播报").stderr)
+    self.assertEqual(self._read_line(server.stderr), "等待放行")
+    os.write(master, "继续输入".encode("utf-8"))
+    self._read_terminal_until(master, "继续输入")
+
+    os.write(master, b"\x03")
+    self._read_terminal_until(master, "[voice] 已停止播报")
+    os.write(master, b"\r")
+    self.assertEqual(self._read_line(server.stderr), "播报：继续输入")
+
+
   def test_interrupt_while_idle_exits(self):
-    """空闲时按 Ctrl+C 仍退出并清理 socket。"""
-    server = self._start()
-    self._stop(server)
+    """空闲时按 Ctrl+C 退出并清理 socket，不留下新的输入框。"""
+    server, master = self._start_terminal()
+    os.write(master, b"\x03")
+    server.wait(timeout=5)
+
+    output = bytearray()
+    while select.select([master], [], [], 0)[0]:
+      output.extend(os.read(master, 4096))
+    self.assertNotIn("[输入]".encode("utf-8"), output)
     self.assertEqual(server.returncode, 0)
     self.assertFalse(self.path.exists())
 
