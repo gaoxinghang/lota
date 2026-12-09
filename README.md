@@ -145,6 +145,9 @@ Playwright 会复用 Chrome 的登录状态。只连接可信的 MCP 服务，�
 测试不调用模型 API，也不需要下载播报模型：
 
 ```sh
-python -m pip install -e '.[web]'
+python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
+
+未安装网页依赖时会自动跳过网页测试。要一起跑网页测试，先执行
+`python -m pip install -e '.[web]'`。

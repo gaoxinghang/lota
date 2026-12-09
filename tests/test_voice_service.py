@@ -11,33 +11,37 @@ import sys
 import tempfile
 import unittest
 from http.client import HTTPConnection
+from importlib.util import find_spec
 from pathlib import Path
 from queue import Queue
 from threading import Event
 from time import monotonic
 from unittest.mock import AsyncMock, Mock, patch
-from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
 from lota.inputs import handy, terminal
-from lota.inputs.web import build_web_app
 from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
 from lota.messages import TIMEOUT_SECONDS, MsgType, InputMessage
 from lota.tools.cron import CronScheduler
 
 
+requires_web = unittest.skipUnless(
+  all(find_spec(name) is not None for name in ("fastapi", "uvicorn")),
+  "未安装网页依赖：pip install '.[web]'",
+)
 FAKE_SERVER = '''
 import os
 import sys
+from contextlib import nullcontext
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from lota import main, voice
-from lota.inputs import handy, terminal, web
+from lota.inputs import handy, terminal
 from lota.tools import cron as cron_tools
 
 
@@ -122,19 +126,23 @@ def load_workspace_tools(path, sessions):
   return mcp_tools
 
 
-create_server = web.socket.create_server
+web_patch = nullcontext()
+if "--web" in sys.argv:
+  from lota.inputs import web
 
+  create_server = web.socket.create_server
 
-def create_test_server(address):
-  """把系统分配的端口写到临时工作目录，供 HTTP 测试连接。"""
-  listener = create_server(address)
-  Path("web.port").write_text(str(listener.getsockname()[1]))
-  return listener
+  def create_test_server(address):
+    """把系统分配的端口写到临时工作目录，供 HTTP 测试连接。"""
+    listener = create_server(address)
+    Path("web.port").write_text(str(listener.getsockname()[1]))
+    return listener
 
+  web.WEB_ADDRESS = ("127.0.0.1", 0)
+  web_patch = patch.object(web.socket, "create_server", create_test_server)
 
-web.WEB_ADDRESS = ("127.0.0.1", 0)
 with (
-  patch.object(web.socket, "create_server", create_test_server),
+  web_patch,
   patch.object(main, "build_agent", return_value=agent),
   patch.object(main, "build_model"),
   patch.object(main, "load_tools", side_effect=load_workspace_tools),
@@ -165,8 +173,7 @@ class VoiceServiceTest(unittest.TestCase):
     }
     self.path = Path(home.name) / "Library/Application Support/lota/voice.sock"
     self.server_command = [
-      sys.executable, "-c", FAKE_SERVER,
-      "--web", "--handy", "--speak",
+      sys.executable, "-c", FAKE_SERVER, "--handy", "--speak",
     ]
 
 
@@ -289,8 +296,10 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
 
 
+  @requires_web
   def test_web_queues_during_playback_and_closes_on_exit(self):
     """网页在播报前拿到回复，播报期间仍可提交下一条。"""
+    self.server_command.append("--web")
     server = self._start()
     port = int((self.workdir / "web.port").read_text())
     client = HTTPConnection("127.0.0.1", port, timeout=3)
@@ -585,8 +594,12 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
 
 
+  @requires_web
   async def test_web_turn_reports_failure_and_empty_reply(self):
     """模型失败时通知对应网页；没有文字也结束等待。"""
+    from fastapi.testclient import TestClient
+    from lota.inputs.web import build_web_app
+
     messages = Queue()
     run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), ""])
     app = build_web_app(messages, 128)
