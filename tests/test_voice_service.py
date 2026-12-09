@@ -20,6 +20,8 @@ from threading import Event
 from time import monotonic
 from unittest.mock import AsyncMock, Mock, patch
 from langchain_core.messages import AIMessage, ToolMessage
+from mcp import McpError
+from mcp.types import ErrorData
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
@@ -615,6 +617,19 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
 
         output.assert_called_once_with(f"{label} 测试输入", flush=True)
         run_turn.assert_awaited_once_with("测试输入")
+
+
+  async def test_mcp_failure_displays_code_and_message(self):
+    """在终端显示 MCP 错误码和原因。"""
+    error = McpError(ErrorData(code=408, message="Request timed out"))
+    with patch("builtins.print") as output:
+      await _reply(
+        AsyncMock(side_effect=error), InputMessage("检查浏览器", MsgType.TERMINAL),
+      )
+
+    output.assert_called_once_with(
+      "[mcp] 对话失败（408）：'Request timed out'", flush=True,
+    )
 
 
   @requires_web

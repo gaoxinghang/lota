@@ -13,6 +13,7 @@ from types import FrameType
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
+from mcp import McpError
 from prompt_toolkit.patch_stdout import patch_stdout
 from lota import workspace
 from lota.agent import build_agent
@@ -84,7 +85,13 @@ async def _reply(
   try:
     reply = await run_turn(message.text)
   except Exception as exc:
-    print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
+    if isinstance(exc, McpError):
+      print(
+        f"[mcp] 对话失败（{exc.error.code}）：{exc.error.message!r}",
+        flush=True,
+      )
+    else:
+      print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
     if message.web_reply is not None:
       message.web_reply.set_result(None)
     return
