@@ -66,8 +66,7 @@ Lota 按收到的顺序处理消息。模型需要工具时，Lota 会执行工�
 
 1. 安装 [Handy](https://github.com/cjpais/Handy)，选择本地转写模型，开启「按住说话」，
    例如把快捷键设为 `Fn`。将粘贴方式设为「无（None）」，避免文字被粘贴到当前窗口。
-2. 在已激活的 Lota Python 环境里运行以下命令，创建转写钩子。已有钩子不会被覆盖；
-   如果旧钩子从 `lota.main` 导入，请把导入路径改成 `lota.inputs.handy`。
+2. 在已激活的 Lota Python 环境里运行以下命令，创建转写钩子。已有钩子不会被覆盖。
 
    ```sh
    hooks="$HOME/Library/Application Support/com.pais.handy/hooks"
