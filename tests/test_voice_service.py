@@ -390,8 +390,13 @@ class VoiceServiceTest(unittest.TestCase):
       "POST", "/login", json.dumps({"password": "测试密码"}), headers,
     )
     login = client.getresponse()
-    self.assertEqual(login.status, 200)
-    headers["Authorization"] = f'Bearer {json.load(login)["token"]}'
+    self.assertEqual(login.status, 204)
+    headers["Cookie"] = login.getheader("Set-Cookie").split(";", 1)[0]
+    login.read()
+    client.request("GET", "/", headers=headers)
+    page = client.getresponse()
+    self.assertEqual(page.status, 200)
+    self.assertIn('data-authenticated="true"', page.read().decode())
 
     client.request(
       "POST", "/messages", json.dumps({"text": "暂停播报"}), headers,
@@ -768,8 +773,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     app = build_web_app(messages, 128, password="测试密码")
     with TestClient(app, base_url="http://localhost") as client:
       login = client.post("/login", json={"password": "测试密码"})
-      self.assertEqual(login.status_code, 200)
-      client.headers["Authorization"] = f'Bearer {login.json()["token"]}'
+      self.assertEqual(login.status_code, 204)
       failed = client.post("/messages", json={"text": "第一条"})
       empty = client.post("/messages", json={"text": "第二条"})
       self.assertEqual(failed.status_code, 202)
@@ -795,22 +799,25 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     messages = Queue()
     app = build_web_app(messages, 128, password="测试密码")
     prompt = {"text": "网页输入"}
-    with TestClient(app, base_url="http://localhost") as client:
+    with TestClient(app, base_url="https://localhost") as client:
       denied = client.post("/login", json={"password": "错误密码"})
       self.assertEqual(denied.status_code, 401)
-      self.assertNotIn("token", denied.json())
+      self.assertNotIn("Set-Cookie", denied.headers)
 
-      for headers in ({}, {"Authorization": "Bearer invalid"}):
+      for headers in ({}, {"Cookie": "lota_session=invalid"}):
         result = client.post("/messages", json=prompt, headers=headers)
         self.assertEqual(result.status_code, 401)
       self.assertTrue(messages.empty())
 
       login = client.post("/login", json={"password": "测试密码"})
-      self.assertEqual(login.status_code, 200)
+      self.assertEqual(login.status_code, 204)
       self.assertEqual(login.headers["Cache-Control"], "no-store")
-      self.assertNotIn("Set-Cookie", login.headers)
-      headers = {"Authorization": f'Bearer {login.json()["token"]}'}
-      result = client.post("/messages", json=prompt, headers=headers)
+      cookie = login.headers["Set-Cookie"]
+      for attribute in (
+        "HttpOnly", "Max-Age=604800", "Path=/", "SameSite=strict", "Secure",
+      ):
+        self.assertIn(attribute, cookie)
+      result = client.post("/messages", json=prompt)
       self.assertEqual(result.status_code, 202)
       self.assertEqual(messages.qsize(), 1)
       message = messages.get_nowait()
@@ -818,9 +825,48 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
       message.web_reply.set_result("保密回复")
 
       path = f'/messages/{result.json()["request_id"]}'
+      self.assertEqual(client.get(path).json(), {
+        "status": "done", "reply": "保密回复",
+      })
+      client.cookies.clear()
       denied = client.get(path)
       self.assertEqual(denied.status_code, 401)
       self.assertNotIn("保密回复", denied.text)
-      self.assertEqual(client.get(path, headers=headers).json(), {
-        "status": "done", "reply": "保密回复",
-      })
+
+
+  @requires_web
+  async def test_web_session_expires_one_week_after_login(self):
+    """刷新不会续期；换客户端、重启或到期都要重新登录。"""
+    from fastapi.testclient import TestClient
+    from lota.inputs import web
+
+    messages = Queue()
+    url = "http://localhost"
+    app = web.build_web_app(messages, 128, password="测试密码")
+    restarted_app = web.build_web_app(messages, 128, password="测试密码")
+    with (
+      TestClient(app, base_url=url) as client,
+      TestClient(app, base_url=url) as other_client,
+      TestClient(restarted_app, base_url=url) as restarted_client,
+      patch.object(web, "monotonic", return_value=100) as clock,
+    ):
+      self.assertIn('data-authenticated="false"', client.get("/").text)
+      login = client.post("/login", json={"password": "测试密码"})
+      self.assertEqual(login.status_code, 204)
+      self.assertNotIn("Secure", login.headers["Set-Cookie"])
+
+      clock.return_value += 604799
+      page = client.get("/")
+      self.assertIn('data-authenticated="true"', page.text)
+      self.assertEqual(page.headers["Cache-Control"], "no-store")
+      self.assertNotIn("Set-Cookie", page.headers)
+      self.assertIn('data-authenticated="false"', other_client.get("/").text)
+      restarted_client.cookies.update(client.cookies)
+      page = restarted_client.get("/")
+      self.assertIn('data-authenticated="false"', page.text)
+
+      clock.return_value += 1
+      self.assertIn('data-authenticated="false"', client.get("/").text)
+      result = client.post("/messages", json={"text": "过期请求"})
+      self.assertEqual(result.status_code, 401)
+      self.assertTrue(messages.empty())

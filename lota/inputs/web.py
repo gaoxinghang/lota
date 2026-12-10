@@ -1,13 +1,13 @@
 """验证网页密码，将提示词入队并按请求编号回传回复。"""
 
 import socket
-from collections import deque
 from collections.abc import Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from importlib.resources import files
 from queue import Full, Queue
 from secrets import compare_digest, token_urlsafe
+from time import monotonic
 from uuid import uuid4
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
@@ -20,6 +20,8 @@ from lota.messages import (
 
 MAX_WEB_RESULTS = 64
 MAX_WEB_SESSIONS = 64
+SESSION_COOKIE = "lota_session"
+SESSION_SECONDS = 7 * 24 * 60 * 60
 WEB_ADDRESS = ("127.0.0.1", 8765)
 
 
@@ -40,8 +42,11 @@ def build_web_app(
       供主服务绑定到本机回环地址的 FastAPI 应用。
   """
   page = (files("lota") / "chat.html").read_text(encoding="utf-8")
+  authenticated_page = page.replace(
+    'data-authenticated="false"', 'data-authenticated="true"', 1,
+  )
   expected_password = password.encode("utf-8")
-  tokens: deque[str] = deque(maxlen=MAX_WEB_SESSIONS)
+  tokens: dict[str, float] = {}
   replies: dict[str, Future[str | None]] = {}
   app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
   app.add_middleware(
@@ -49,30 +54,46 @@ def build_web_app(
     allowed_hosts=["localhost", "127.0.0.1", "macbook-pro.tail1bbe2d.ts.net"],
   )
 
+  def is_logged_in(request: Request) -> bool:
+    """检查 Cookie 是否对应尚未到期的会话。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    expires_at = tokens.get(token)
+    return expires_at is not None and monotonic() < expires_at
+
+
   async def require_login(request: Request) -> None:
-    """拒绝未携带有效令牌的聊天请求。"""
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or token not in tokens:
-      raise HTTPException(
-        401, "请先输入网页密码", headers={"WWW-Authenticate": "Bearer"},
-      )
+    """拒绝未携带有效会话 Cookie 的聊天请求。"""
+    if not is_logged_in(request):
+      raise HTTPException(401, "请先输入网页密码")
+
 
   @app.get("/")
-  async def index() -> HTMLResponse:
-    """显示网页入口，初始只显示登录表单。"""
-    return HTMLResponse(page)
+  async def index(request: Request) -> HTMLResponse:
+    """按当前登录状态显示聊天界面或密码表单。"""
+    return HTMLResponse(
+      authenticated_page if is_logged_in(request) else page,
+      headers={"Cache-Control": "no-store"},
+    )
 
-  @app.post("/login")
+
+  @app.post("/login", status_code=204)
   async def login(
-    response: Response, password: str = Body(embed=True),
-  ) -> dict[str, str]:
-    """核对密码，为当前页面签发随机令牌。"""
+    request: Request, password: str = Body(embed=True),
+  ) -> Response:
+    """核对密码，发放七天内有效的会话 Cookie。"""
     if not compare_digest(password.encode("utf-8"), expected_password):
       raise HTTPException(401, "密码不正确")
     token = token_urlsafe(32)
-    tokens.append(token)
-    response.headers["Cache-Control"] = "no-store"
-    return {"token": token}
+    tokens[token] = monotonic() + SESSION_SECONDS
+    if len(tokens) > MAX_WEB_SESSIONS:
+      del tokens[next(iter(tokens))]
+
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+      SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+      secure=request.url.scheme == "https", samesite="strict",
+    )
+    return response
 
   @app.post("/messages", status_code=202, dependencies=[Depends(require_login)])
   async def submit(

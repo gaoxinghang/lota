@@ -117,7 +117,7 @@
     }
   </style>
 </head>
-<body>
+<body data-authenticated="false">
   <main>
     <header>
       <span class="avatar" aria-hidden="true">✦</span>
@@ -157,7 +157,14 @@
     const prompt = document.querySelector('#prompt');
     const send = document.querySelector('#send');
     const status = document.querySelector('#status');
-    let token = '';
+    function show_chat() {
+      login.hidden = true;
+      chat.hidden = false;
+      form.hidden = false;
+      prompt.focus();
+    }
+
+    if (document.body.dataset.authenticated === 'true') show_chat();
 
     login.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -176,12 +183,8 @@
           return;
         }
         if (!response.ok) throw new Error();
-        token = (await response.json()).token;
         login.reset();
-        login.hidden = true;
-        chat.hidden = false;
-        form.hidden = false;
-        prompt.focus();
+        show_chat();
       } catch {
         login_status.textContent = '登录失败，请稍后重试。';
       } finally {
@@ -190,10 +193,7 @@
     });
 
     async function chat_fetch(path, options = {}) {
-      const response = await fetch(path, {
-        ...options,
-        headers: {...options.headers, Authorization: `Bearer ${token}`},
-      });
+      const response = await fetch(path, options);
       if (response.status === 401) window.location.reload();
       return response;
     }
