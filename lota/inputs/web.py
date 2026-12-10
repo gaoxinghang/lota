@@ -41,7 +41,9 @@ def build_web_app(
   Returns:
       供主服务绑定到本机回环地址的 FastAPI 应用。
   """
-  page = (files("lota") / "chat.html").read_text(encoding="utf-8")
+  assets = files("lota") / "res"
+  page = (assets / "chat.html").read_text(encoding="utf-8")
+  favicon = (assets / "favicon.png").read_bytes()
   authenticated_page = page.replace(
     'data-authenticated="false"', 'data-authenticated="true"', 1,
   )
@@ -74,6 +76,12 @@ def build_web_app(
       authenticated_page if is_logged_in(request) else page,
       headers={"Cache-Control": "no-store"},
     )
+
+
+  @app.get("/favicon.png")
+  async def site_icon() -> Response:
+    """返回浏览器标签页图标，无需登录。"""
+    return Response(favicon, media_type="image/png")
 
 
   @app.post("/login", status_code=204)

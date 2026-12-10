@@ -36,7 +36,7 @@ voice = [
 include = ["lota", "lota.*"]
 
 [tool.setuptools.package-data]
-lota = ["chat.html"]
+lota = ["res/chat.html", "res/favicon.png"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
