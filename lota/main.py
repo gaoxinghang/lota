@@ -11,6 +11,7 @@ from queue import Empty, Queue
 from threading import Event, Thread
 from types import FrameType
 from typing import Any
+from dotenv import dotenv_values
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from mcp import McpError
@@ -128,14 +129,14 @@ async def _reply(
 
 async def _serve(
   *,
-  use_web: bool,
+  web_password: str | None,
   use_handy: bool,
   speak: Callable[[str], None] | None,
 ) -> None:
   """启动终端、定时检查和指定的输入，按入队顺序完成对话。
 
   Args:
-      use_web: 是否监听网页输入。
+      web_password: 网页密码；为 None 时不启动网页。
       use_handy: 是否监听 Handy 转写。
       speak: 播报函数，未开启时为 None。
 
@@ -188,11 +189,11 @@ async def _serve(
     ]
 
     web_server = None
-    if use_web:
+    if web_password is not None:
       from lota.inputs import web
 
       web_server, listener = sessions.enter_context(
-        web.open_web_server(messages),
+        web.open_web_server(messages, password=web_password),
       )
       workers.append(Thread(
         target=web_server.run,
@@ -255,6 +256,14 @@ def main(argv: list[str] | None = None) -> None:
     if enabled and any(find_spec(module) is None for module in modules):
       parser.error(f"{flag} 缺少依赖，请安装：pip install '.[{extra}]'")
 
+  web_password = None
+  if args.web:
+    web_password = dotenv_values(".env", interpolate=False).get(
+      "LOTA_WEB_PASSWORD",
+    ) or ""
+    if not web_password.strip():
+      parser.error("--web 需要在 .env 中设置 LOTA_WEB_PASSWORD")
+
   play_reply = None
   if args.speak:
     from lota.voice import speak
@@ -263,7 +272,7 @@ def main(argv: list[str] | None = None) -> None:
 
   try:
     asyncio.run(_serve(
-      use_web=args.web,
+      web_password=web_password,
       use_handy=args.handy,
       speak=play_reply,
     ))

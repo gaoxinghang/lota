@@ -371,6 +371,9 @@ class VoiceServiceTest(unittest.TestCase):
   def test_web_queues_during_playback_and_closes_on_exit(self):
     """网页在播报前拿到回复，播报期间仍可提交下一条。"""
     self.server_command.append("--web")
+    (self.workdir / ".env").write_text(
+      "LOTA_WEB_PASSWORD=测试密码\n", encoding="utf-8",
+    )
     server = self._start()
     port = int((self.workdir / "web.port").read_text())
     client = HTTPConnection("127.0.0.1", port, timeout=3)
@@ -378,30 +381,38 @@ class VoiceServiceTest(unittest.TestCase):
     client.request("GET", "/")
     page = client.getresponse()
     self.assertEqual(page.status, 200)
-    self.assertIn("给 Lota 发消息", page.read().decode())
+    html = page.read().decode()
+    self.assertIn('type="password"', html)
+    self.assertNotIn("测试密码", html)
+
+    headers = {"Content-Type": "application/json"}
+    client.request(
+      "POST", "/login", json.dumps({"password": "测试密码"}), headers,
+    )
+    login = client.getresponse()
+    self.assertEqual(login.status, 200)
+    headers["Authorization"] = f'Bearer {json.load(login)["token"]}'
 
     client.request(
-      "POST", "/messages", json.dumps({"text": "暂停播报"}),
-      {"Content-Type": "application/json"},
+      "POST", "/messages", json.dumps({"text": "暂停播报"}), headers,
     )
     result = client.getresponse()
     self.assertEqual(result.status, 202)
     first_id = json.load(result)["request_id"]
     self.assertEqual(self._read_line(server.stderr), "等待放行")
-    client.request("GET", f"/messages/{first_id}")
+    client.request("GET", f"/messages/{first_id}", headers=headers)
     result = client.getresponse()
     self.assertEqual(result.status, 200)
     self.assertEqual(json.load(result), {"status": "done", "reply": "暂停播报"})
 
     client.request(
-      "POST", "/messages", json.dumps({"text": "  最后一条  "}),
-      {"Content-Type": "application/json"},
+      "POST", "/messages", json.dumps({"text": "  最后一条  "}), headers,
     )
     result = client.getresponse()
     self.assertEqual(result.status, 202)
     second_id = json.load(result)["request_id"]
     self.assertNotEqual(first_id, second_id)
-    client.request("GET", f"/messages/{second_id}")
+    client.request("GET", f"/messages/{second_id}", headers=headers)
     result = client.getresponse()
     self.assertEqual(result.status, 200)
     self.assertEqual(json.load(result), {"status": "pending"})
@@ -754,8 +765,11 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
 
     messages = Queue()
     run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), ""])
-    app = build_web_app(messages, 128)
+    app = build_web_app(messages, 128, password="测试密码")
     with TestClient(app, base_url="http://localhost") as client:
+      login = client.post("/login", json={"password": "测试密码"})
+      self.assertEqual(login.status_code, 200)
+      client.headers["Authorization"] = f'Bearer {login.json()["token"]}'
       failed = client.post("/messages", json={"text": "第一条"})
       empty = client.post("/messages", json={"text": "第二条"})
       self.assertEqual(failed.status_code, 202)
@@ -770,3 +784,43 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
         "status": "done", "reply": "",
       })
       self.assertEqual(client.get("/messages/unknown").status_code, 404)
+
+
+  @requires_web
+  async def test_web_requires_password_to_submit_and_read_replies(self):
+    """错误密码或无效令牌不能提交消息，也不能取得真实的回复。"""
+    from fastapi.testclient import TestClient
+    from lota.inputs.web import build_web_app
+
+    messages = Queue()
+    app = build_web_app(messages, 128, password="测试密码")
+    prompt = {"text": "网页输入"}
+    with TestClient(app, base_url="http://localhost") as client:
+      denied = client.post("/login", json={"password": "错误密码"})
+      self.assertEqual(denied.status_code, 401)
+      self.assertNotIn("token", denied.json())
+
+      for headers in ({}, {"Authorization": "Bearer invalid"}):
+        result = client.post("/messages", json=prompt, headers=headers)
+        self.assertEqual(result.status_code, 401)
+      self.assertTrue(messages.empty())
+
+      login = client.post("/login", json={"password": "测试密码"})
+      self.assertEqual(login.status_code, 200)
+      self.assertEqual(login.headers["Cache-Control"], "no-store")
+      self.assertNotIn("Set-Cookie", login.headers)
+      headers = {"Authorization": f'Bearer {login.json()["token"]}'}
+      result = client.post("/messages", json=prompt, headers=headers)
+      self.assertEqual(result.status_code, 202)
+      self.assertEqual(messages.qsize(), 1)
+      message = messages.get_nowait()
+      self.assertEqual(message.text, prompt["text"])
+      message.web_reply.set_result("保密回复")
+
+      path = f'/messages/{result.json()["request_id"]}'
+      denied = client.get(path)
+      self.assertEqual(denied.status_code, 401)
+      self.assertNotIn("保密回复", denied.text)
+      self.assertEqual(client.get(path, headers=headers).json(), {
+        "status": "done", "reply": "保密回复",
+      })

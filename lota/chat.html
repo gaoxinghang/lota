@@ -82,8 +82,8 @@
       align-items: end;
       gap: .6rem;
     }
-    textarea, button { font: inherit; border-radius: .8rem; }
-    textarea {
+    textarea, input, button { font: inherit; border-radius: .8rem; }
+    textarea, input {
       width: 100%;
       min-height: 3rem;
       max-height: 30dvh;
@@ -91,8 +91,9 @@
       border: 1px solid #bdb0cc;
       background: #fff;
       color: inherit;
-      resize: vertical;
     }
+    textarea { resize: vertical; }
+    [hidden] { display: none; }
     button {
       min-height: 3rem;
       padding: .65rem 1rem;
@@ -125,10 +126,19 @@
         <p class="subtitle">你电脑上的小秘书</p>
       </div>
     </header>
-    <section id="chat" class="chat" role="log" aria-label="聊天消息">
+    <form id="login" method="post">
+      <p id="login-status" class="status" role="status"></p>
+      <label for="password">输入 Lota 网页密码</label>
+      <div class="composer">
+        <input id="password" type="password" autocomplete="current-password"
+          required>
+        <button id="unlock" type="submit">进入聊天</button>
+      </div>
+    </form>
+    <section id="chat" class="chat" role="log" aria-label="聊天消息" hidden>
       <p class="bubble">你好呀，我是 Lota。今天想让我帮你做什么？</p>
     </section>
-    <form id="form">
+    <form id="form" hidden>
       <p id="status" class="status" role="status"></p>
       <div class="composer">
         <textarea id="prompt" rows="1" aria-label="给 Lota 发消息"
@@ -138,11 +148,55 @@
     </form>
   </main>
   <script>
+    const login = document.querySelector('#login');
+    const password = document.querySelector('#password');
+    const unlock = document.querySelector('#unlock');
+    const login_status = document.querySelector('#login-status');
     const chat = document.querySelector('#chat');
     const form = document.querySelector('#form');
     const prompt = document.querySelector('#prompt');
     const send = document.querySelector('#send');
     const status = document.querySelector('#status');
+    let token = '';
+
+    login.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (unlock.disabled) return;
+
+      unlock.disabled = true;
+      login_status.textContent = '';
+      try {
+        const response = await fetch('/login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({password: password.value}),
+        });
+        if (response.status === 401) {
+          login_status.textContent = '密码不正确。';
+          return;
+        }
+        if (!response.ok) throw new Error();
+        token = (await response.json()).token;
+        login.reset();
+        login.hidden = true;
+        chat.hidden = false;
+        form.hidden = false;
+        prompt.focus();
+      } catch {
+        login_status.textContent = '登录失败，请稍后重试。';
+      } finally {
+        unlock.disabled = false;
+      }
+    });
+
+    async function chat_fetch(path, options = {}) {
+      const response = await fetch(path, {
+        ...options,
+        headers: {...options.headers, Authorization: `Bearer ${token}`},
+      });
+      if (response.status === 401) window.location.reload();
+      return response;
+    }
 
     function add_bubble(text, from_user = false) {
       const bubble = document.createElement('p');
@@ -162,7 +216,7 @@
       status.textContent = '正在发送…';
       let accepted = false;
       try {
-        const response = await fetch('/messages', {
+        const response = await chat_fetch('/messages', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({text}),
@@ -177,7 +231,7 @@
         status.textContent = '已送达，正在等电脑回复…';
 
         while (true) {
-          const result = await fetch(`/messages/${receipt.request_id}`);
+          const result = await chat_fetch(`/messages/${receipt.request_id}`);
           const data = await result.json();
           if (!result.ok || data.status === 'error') {
             throw new Error(data.detail);

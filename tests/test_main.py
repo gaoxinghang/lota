@@ -88,19 +88,44 @@ class MainTest(unittest.TestCase):
 
   def test_each_flag_enables_only_its_feature(self):
     """单独指定任一个选项，不会连带开启其他功能。"""
-    defaults = dict(use_web=False, use_handy=False, speak=None)
+    defaults = dict(web_password=None, use_handy=False, speak=None)
     for flag, key, value in (
-      ("--web", "use_web", True),
+      ("--web", "web_password", "测试密码"),
       ("--handy", "use_handy", True),
       ("--speak", "speak", speak),
     ):
       with (
         self.subTest(flag=flag),
         patch.object(main, "find_spec", return_value=object()),
+        patch.object(main, "dotenv_values", return_value={
+          "LOTA_WEB_PASSWORD": "测试密码",
+        }),
         patch.object(main, "_serve") as serve,
       ):
         main.main([flag])
         serve.assert_awaited_once_with(**(defaults | {key: value}))
+
+
+  def test_web_requires_password(self):
+    """.env 中没有有效密码时，即使环境变量有值也不启动网页。"""
+    for config in (
+      {}, {"LOTA_WEB_PASSWORD": None},
+      {"LOTA_WEB_PASSWORD": ""}, {"LOTA_WEB_PASSWORD": "   "},
+    ):
+      with (
+        self.subTest(config=config),
+        patch.dict(os.environ, {"LOTA_WEB_PASSWORD": "环境变量密码"}),
+        patch.object(main, "find_spec", return_value=object()),
+        patch.object(main, "dotenv_values", return_value=config),
+        patch.object(main, "_serve") as serve,
+        redirect_stderr(StringIO()) as stderr,
+        self.assertRaises(SystemExit) as error,
+      ):
+        main.main(["--web"])
+
+      self.assertEqual(error.exception.code, 2)
+      self.assertIn("LOTA_WEB_PASSWORD", stderr.getvalue())
+      serve.assert_not_called()
 
 
   def test_missing_dependencies_explain_how_to_install(self):
