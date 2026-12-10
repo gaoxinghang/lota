@@ -158,13 +158,13 @@ if "--web" in sys.argv:
 
   create_server = web.socket.create_server
 
-  def create_test_server(address):
+  def create_test_server(address, **options):
     """把系统分配的端口写到临时工作目录，供 HTTP 测试连接。"""
-    listener = create_server(address)
+    listener = create_server(address, **options)
     Path("web.port").write_text(str(listener.getsockname()[1]))
     return listener
 
-  web.WEB_ADDRESS = ("127.0.0.1", 0)
+  web.WEB_ADDRESS = (web.WEB_ADDRESS[0], 0)
   web_patch = patch.object(web.socket, "create_server", create_test_server)
 
 with (
@@ -376,7 +376,7 @@ class VoiceServiceTest(unittest.TestCase):
     )
     server = self._start()
     port = int((self.workdir / "web.port").read_text())
-    client = HTTPConnection("127.0.0.1", port, timeout=3)
+    client = HTTPConnection("::1", port, timeout=3)
     self.addCleanup(client.close)
     client.request("GET", "/")
     page = client.getresponse()
@@ -428,8 +428,33 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertEqual(server.returncode, 0, playback)
     self.assertIn("[lota] 最后一条", output)
     self.assertEqual(playback.splitlines(), ["播报：暂停播报", "播报：最后一条"])
-    with socket.create_server((client.host, client.port)):
+    with socket.create_server(
+      (client.host, client.port), family=socket.AF_INET6,
+    ):
       pass
+
+
+  @requires_web
+  def test_web_listens_only_on_ipv6_and_requires_login(self):
+    """网页只接受 IPv6 连接，仍禁止未登录者提交消息。"""
+    from fastapi.testclient import TestClient
+    from lota.inputs import web
+
+    with (
+      patch.object(web, "WEB_ADDRESS", (web.WEB_ADDRESS[0], 0)),
+      web.open_web_server(Queue(), password="测试密码") as (server, listener),
+      TestClient(server.config.app, base_url="http://[2001:db8::1]") as client,
+    ):
+      self.assertEqual(listener.getsockname()[0], "::")
+      self.assertEqual(
+        listener.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY), 1,
+      )
+      self.assertEqual(client.get("/").status_code, 200)
+      prompt = {"text": "网页输入"}
+      self.assertEqual(client.post("/messages", json=prompt).status_code, 401)
+      login = client.post("/login", json={"password": "测试密码"})
+      self.assertEqual(login.status_code, 204)
+      self.assertEqual(client.post("/messages", json=prompt).status_code, 202)
 
 
   def test_refuses_second_server(self):

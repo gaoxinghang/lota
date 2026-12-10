@@ -11,7 +11,6 @@ from time import monotonic
 from uuid import uuid4
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from uvicorn import Config, Server
 from lota.messages import (
   MAX_MESSAGE_BYTES, TIMEOUT_SECONDS, MsgType, InputMessage,
@@ -22,7 +21,7 @@ MAX_WEB_RESULTS = 64
 MAX_WEB_SESSIONS = 64
 SESSION_COOKIE = "lota_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
-WEB_ADDRESS = ("127.0.0.1", 8765)
+WEB_ADDRESS = ("::", 8765)
 
 
 def build_web_app(
@@ -39,7 +38,7 @@ def build_web_app(
       password: 网页访问密码，调用方须保证非空。
 
   Returns:
-      供主服务绑定到本机回环地址的 FastAPI 应用。
+      处理登录和聊天请求的 FastAPI 应用。
   """
   assets = files("lota") / "res"
   page = (assets / "chat.html").read_text(encoding="utf-8")
@@ -51,10 +50,6 @@ def build_web_app(
   tokens: dict[str, float] = {}
   replies: dict[str, Future[str | None]] = {}
   app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-  app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=["localhost", "127.0.0.1", "macbook-pro.tail1bbe2d.ts.net"],
-  )
 
   def is_logged_in(request: Request) -> bool:
     """检查 Cookie 是否对应尚未到期的会话。"""
@@ -154,7 +149,7 @@ def open_web_server(
   *,
   password: str,
 ) -> Generator[tuple[Server, socket.socket], None, None]:
-  """绑定本机网页地址并配置网页服务。
+  """仅在 IPv6 地址上监听 HTTP 并配置网页服务。
 
   Args:
       messages: 各输入来源共用的消息队列。
@@ -166,7 +161,7 @@ def open_web_server(
   Raises:
       OSError: 无法绑定地址或读取网页文件。
   """
-  with socket.create_server(WEB_ADDRESS) as listener:
+  with socket.create_server(WEB_ADDRESS, family=socket.AF_INET6) as listener:
     server = Server(Config(
       build_web_app(messages, MAX_MESSAGE_BYTES, password=password),
       access_log=False, log_config=None, ws="none",
