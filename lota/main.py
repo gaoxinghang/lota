@@ -139,12 +139,12 @@ async def _serve(*, web_password: str | None) -> None:
     if web_password is not None:
       from lota.inputs import web
 
-      web_server, listener = sessions.enter_context(
+      web_server, listeners = sessions.enter_context(
         web.open_web_server(messages, password=web_password),
       )
       workers.append(Thread(
         target=web_server.run,
-        kwargs={"sockets": [listener]},
+        kwargs={"sockets": listeners},
         daemon=True,
       ))
 

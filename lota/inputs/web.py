@@ -21,7 +21,7 @@ MAX_WEB_RESULTS = 64
 MAX_WEB_SESSIONS = 64
 SESSION_COOKIE = "lota_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
-WEB_ADDRESS = ("::", 8765)
+WEB_PORT = 8765
 
 
 def build_web_app(
@@ -148,23 +148,25 @@ def open_web_server(
   messages: Queue[InputMessage],
   *,
   password: str,
-) -> Generator[tuple[Server, socket.socket], None, None]:
-  """仅在 IPv6 地址上监听 HTTP 并配置网页服务。
+) -> Generator[tuple[Server, list[socket.socket]], None, None]:
+  """仅在 IPv4 和 IPv6 回环地址上监听 HTTP 并配置网页服务。
 
   Args:
       messages: 各输入来源共用的消息队列。
       password: 网页访问密码，调用方须保证非空。
 
   Yields:
-      未启动的网页服务和它的监听 socket。
+      未启动的网页服务和它的监听 socket 列表。
 
   Raises:
       OSError: 无法绑定地址或读取网页文件。
   """
-  with socket.create_server(WEB_ADDRESS, family=socket.AF_INET6) as listener:
-    server = Server(Config(
-      build_web_app(messages, MAX_MESSAGE_BYTES, password=password),
-      access_log=False, log_config=None, ws="none",
-      timeout_graceful_shutdown=TIMEOUT_SECONDS,
-    ))
-    yield server, listener
+  with socket.create_server(("127.0.0.1", WEB_PORT)) as ipv4:
+    port = ipv4.getsockname()[1]
+    with socket.create_server(("::1", port), family=socket.AF_INET6) as ipv6:
+      server = Server(Config(
+        build_web_app(messages, MAX_MESSAGE_BYTES, password=password),
+        access_log=False, log_config=None, ws="none",
+        timeout_graceful_shutdown=TIMEOUT_SECONDS,
+      ))
+      yield server, [ipv4, ipv6]
