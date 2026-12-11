@@ -70,7 +70,7 @@ def _error_result(request: ToolCallRequest, output: str) -> ToolMessage:
 
 
 @wrap_tool_call
-async def async_permission_middleware(
+async def permission_middleware(
   request: ToolCallRequest,
   handler: Callable[[ToolCallRequest], Awaitable[ToolMessage]],
 ) -> ToolMessage:

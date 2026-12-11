@@ -8,7 +8,7 @@ from langgraph.graph.state import CompiledStateGraph
 from lota import workspace
 from lota.middleware.context_compact import build_context_compact
 from lota.middleware.memory import MemoryMiddleware
-from lota.middleware.permission import async_permission_middleware
+from lota.middleware.permission import permission_middleware
 from lota.middleware.tool_logging import build_tool_logging
 from lota.tools.cron import CronScheduler
 from lota.tools.files import edit_file, glob, read_file, write_file
@@ -68,7 +68,7 @@ def build_agent(
     ],
     middleware=[
       build_tool_logging(),
-      async_permission_middleware,
+      permission_middleware,
       build_context_compact(model),
       MemoryMiddleware(model, workspace.WORKDIR),
     ],
