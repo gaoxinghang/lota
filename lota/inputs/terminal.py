@@ -27,7 +27,7 @@ def collect_terminal(
   stop: Event,
   on_escape: Callable[[], None],
 ) -> None:
-  """在后台维护输入框，使模型处理和语音播报期间仍能接收输入。
+  """在后台维护输入框，使模型处理期间仍能接收输入。
 
   Args:
       messages: 各输入来源共用的消息队列。
@@ -43,7 +43,7 @@ def collect_terminal(
 
   @bindings.add("c-c")
   def interrupt(_event: KeyPressEvent) -> None:
-    """通知主线程停止播报或退出，不关闭输入框。"""
+    """通知主线程退出服务。"""
     os.kill(os.getpid(), signal.SIGINT)
 
   session = PromptSession(

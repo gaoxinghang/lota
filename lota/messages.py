@@ -13,7 +13,6 @@ class MsgType(Enum):
   """区分触发 Agent 回合的输入来源。"""
 
   TERMINAL = auto()
-  VOICE = auto()
   CRON = auto()
   WEB = auto()
 

@@ -13,7 +13,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from lota import main
 from lota.tools.cron import CronScheduler
-from lota.voice import speak
 
 
 TERMINAL_SERVER = '''
@@ -21,10 +20,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-for name in (
-  "fastapi", "mlx_audio", "sounddevice",
-  "lota.inputs.web", "lota.inputs.handy", "lota.voice",
-):
+for name in ("fastapi", "lota.inputs.web"):
   sys.modules[name] = None
 
 from lota import main
@@ -33,9 +29,9 @@ agent = SimpleNamespace(ainvoke=AsyncMock(side_effect=lambda state: state))
 reply = main._reply
 
 
-async def reply_then_interrupt(run_turn, message, speak):
+async def reply_then_interrupt(run_turn, message):
   """处理两条消息后模拟用户退出。"""
-  await reply(run_turn, message, speak)
+  await reply(run_turn, message)
   if agent.ainvoke.await_count == 2:
     raise KeyboardInterrupt
 
@@ -47,12 +43,11 @@ with (
 ):
   main.main([])
   assert isinstance(build_agent.call_args.args[1], main.CronScheduler)
-  assert not build_agent.call_args.kwargs["speak_replies"]
 '''
 
 
 class MainTest(unittest.TestCase):
-  """验证可选功能互不绑定，缺少依赖时给出安装方式。"""
+  """验证默认终端功能和网页开关。"""
 
   def test_default_runs_without_optional_modules(self):
     """不导入可选模块也能处理终端输入和已保存的定时任务。"""
@@ -83,27 +78,19 @@ class MainTest(unittest.TestCase):
     self.assertIn("[lota] 定时测试".encode("utf-8"), output)
     self.assertEqual(CronScheduler(cron_path).list_crons(),
                      "No scheduled cron jobs.")
-    self.assertFalse((workdir / "Library").exists())
 
 
-  def test_each_flag_enables_only_its_feature(self):
-    """单独指定任一个选项，不会连带开启其他功能。"""
-    defaults = dict(web_password=None, use_handy=False, speak=None)
-    for flag, key, value in (
-      ("--web", "web_password", "测试密码"),
-      ("--handy", "use_handy", True),
-      ("--speak", "speak", speak),
+  def test_web_flag_passes_configured_password(self):
+    """指定网页开关时，把配置的密码传给服务。"""
+    with (
+      patch.object(main, "find_spec", return_value=object()),
+      patch.object(main, "dotenv_values", return_value={
+        "LOTA_WEB_PASSWORD": "测试密码",
+      }),
+      patch.object(main, "_serve") as serve,
     ):
-      with (
-        self.subTest(flag=flag),
-        patch.object(main, "find_spec", return_value=object()),
-        patch.object(main, "dotenv_values", return_value={
-          "LOTA_WEB_PASSWORD": "测试密码",
-        }),
-        patch.object(main, "_serve") as serve,
-      ):
-        main.main([flag])
-        serve.assert_awaited_once_with(**(defaults | {key: value}))
+      main.main(["--web"])
+      serve.assert_awaited_once_with(web_password="测试密码")
 
 
   def test_web_requires_password(self):
@@ -128,15 +115,13 @@ class MainTest(unittest.TestCase):
       serve.assert_not_called()
 
 
-  def test_missing_dependencies_explain_how_to_install(self):
-    """启用未安装的功能时，报错并给出对应的 extra。"""
-    for flag, extra in (("--web", "web"), ("--speak", "voice")):
-      with (
-        self.subTest(flag=flag),
-        patch.object(main, "find_spec", return_value=None),
-        redirect_stderr(StringIO()) as stderr,
-        self.assertRaises(SystemExit) as error,
-      ):
-        main.main([flag])
-      self.assertEqual(error.exception.code, 2)
-      self.assertIn(f"pip install '.[{extra}]'", stderr.getvalue())
+  def test_missing_web_dependencies_explain_how_to_install(self):
+    """缺少网页依赖时，报错并给出安装命令。"""
+    with (
+      patch.object(main, "find_spec", return_value=None),
+      redirect_stderr(StringIO()) as stderr,
+      self.assertRaises(SystemExit) as error,
+    ):
+      main.main(["--web"])
+    self.assertEqual(error.exception.code, 2)
+    self.assertIn("pip install '.[web]'", stderr.getvalue())

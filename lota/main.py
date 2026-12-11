@@ -1,15 +1,12 @@
-"""接收终端输入和定时任务，可按需开启其他输入和语音播报。"""
+"""接收终端输入和定时任务，可按需开启网页输入。"""
 
 import asyncio
-import signal
 from argparse import ArgumentParser
 from collections.abc import Callable, Coroutine
-from contextlib import AsyncExitStack, redirect_stdout
+from contextlib import AsyncExitStack
 from importlib.util import find_spec
-from io import StringIO
 from queue import Empty, Queue
 from threading import Event, Thread
-from types import FrameType
 from typing import Any
 from dotenv import dotenv_values
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -27,7 +24,6 @@ from lota.tools.mcp import load_tools
 
 MAX_PENDING_MESSAGES = 8
 INPUT_LABELS = {
-  MsgType.VOICE: "[语音]",
   MsgType.CRON: "[定时]",
   MsgType.WEB: "[网页]",
 }
@@ -58,27 +54,12 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   return run_turn
 
 
-class _PlaybackInterrupted(KeyboardInterrupt):
-  """表示用户只停止当前播报。"""
-
-
-def _interrupt_playback(_signum: int, _frame: FrameType | None) -> None:
-  """中断播报，同时避免重复按键打断播放器清理。"""
-  signal.signal(signal.SIGINT, signal.SIG_IGN)
-  raise _PlaybackInterrupted
-
-
-async def _reply(
-  run_turn: RunTurn,
-  message: InputMessage,
-  speak: Callable[[str], None] | None = None,
-) -> None:
-  """完成回合，回传网页结果，开启播报时播放非空回复。
+async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
+  """完成回合，在终端显示回复并回传网页结果。
 
   Args:
       run_turn: 执行 Agent 回合的异步函数。
       message: 本轮输入及可选的网页回传对象。
-      speak: 播报函数，未开启时为 None。
   """
   if message.source is not MsgType.TERMINAL:
     terminal.print_input(INPUT_LABELS[message.source], message.text)
@@ -98,63 +79,29 @@ async def _reply(
         flush=True,
       )
     else:
-      print(f"[voice] 对话失败：{type(exc).__name__}", flush=True)
+      print(f"[lota] 对话失败：{type(exc).__name__}", flush=True)
     reply = None
 
-  if reply is None:
-    if message.web_reply is not None:
-      message.web_reply.set_result(None)
-    return
-
-  has_reply = bool(reply.strip())
-  if has_reply:
+  if reply and reply.strip():
     terminal.print_reply(reply)
   if message.web_reply is not None:
     message.web_reply.set_result(reply)
-  if not has_reply or speak is None:
-    return
-
-  previous_sigint = signal.getsignal(signal.SIGINT)
-  try:
-    signal.signal(signal.SIGINT, _interrupt_playback)
-    with redirect_stdout(StringIO()):
-      speak(reply)
-  except _PlaybackInterrupted:
-    print("[voice] 已停止播报", flush=True)
-  except Exception as exc:
-    print(f"[voice] 播报失败：{exc}", flush=True)
-  finally:
-    signal.signal(signal.SIGINT, previous_sigint)
 
 
-async def _serve(
-  *,
-  web_password: str | None,
-  use_handy: bool,
-  speak: Callable[[str], None] | None,
-) -> None:
-  """启动终端、定时检查和指定的输入，按入队顺序完成对话。
+async def _serve(*, web_password: str | None) -> None:
+  """启动终端、定时检查和可选的网页，按入队顺序完成对话。
 
   Args:
       web_password: 网页密码；为 None 时不启动网页。
-      use_handy: 是否监听 Handy 转写。
-      speak: 播报函数，未开启时为 None。
 
   Raises:
       RuntimeError: 输入线程已停止。
   """
   async with AsyncExitStack() as sessions:
-    if use_handy:
-      from lota.inputs import handy
-
-      sessions.enter_context(handy.lock_voice_socket(handy.SOCKET_PATH))
-
     scheduler = CronScheduler(workspace.WORKDIR / ".cron.json")
     model = build_model()
     mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
-    agent = build_agent(
-      model, scheduler, mcp_tools, speak_replies=speak is not None,
-    )
+    agent = build_agent(model, scheduler, mcp_tools)
     invoke_agent = build_run_turn(agent)
     loop = asyncio.get_running_loop()
     active_turn: asyncio.Task[str] | None = None
@@ -200,15 +147,6 @@ async def _serve(
         kwargs={"sockets": [listener]},
         daemon=True,
       ))
-    if use_handy:
-      listener = sessions.enter_context(
-        handy.open_voice_listener(handy.SOCKET_PATH),
-      )
-      workers.append(Thread(
-        target=handy.collect_voice,
-        args=(listener, messages, stop),
-        daemon=True,
-      ))
 
     print("\n你好呀 我是 lota~\n", flush=True)
     sessions.enter_context(patch_stdout(raw=True))
@@ -228,7 +166,7 @@ async def _serve(
         else:
           raise RuntimeError("输入线程已停止")
 
-        await _reply(run_turn, message, speak)
+        await _reply(run_turn, message)
     finally:
       stop.set()
       if web_server is not None:
@@ -245,37 +183,20 @@ def main(argv: list[str] | None = None) -> None:
   """
   parser = ArgumentParser(description="Lota 默认开启终端输入和定时任务。")
   parser.add_argument("--web", action="store_true", help="开启网页输入")
-  parser.add_argument("--handy", action="store_true", help="开启 Handy 语音输入")
-  parser.add_argument("--speak", action="store_true", help="开启本地语音播报")
   args = parser.parse_args(argv)
-
-  for enabled, flag, extra, modules in (
-    (args.web, "--web", "web", ("fastapi", "uvicorn")),
-    (args.speak, "--speak", "voice", ("mlx_audio", "sounddevice")),
-  ):
-    if enabled and any(find_spec(module) is None for module in modules):
-      parser.error(f"{flag} 缺少依赖，请安装：pip install '.[{extra}]'")
 
   web_password = None
   if args.web:
+    if any(find_spec(module) is None for module in ("fastapi", "uvicorn")):
+      parser.error("--web 缺少依赖，请安装：pip install '.[web]'")
     web_password = dotenv_values(".env", interpolate=False).get(
       "LOTA_WEB_PASSWORD",
     ) or ""
     if not web_password.strip():
       parser.error("--web 需要在 .env 中设置 LOTA_WEB_PASSWORD")
 
-  play_reply = None
-  if args.speak:
-    from lota.voice import speak
-
-    play_reply = speak
-
   try:
-    asyncio.run(_serve(
-      web_password=web_password,
-      use_handy=args.handy,
-      speak=play_reply,
-    ))
+    asyncio.run(_serve(web_password=web_password))
   except KeyboardInterrupt:
     return
   except (OSError, RuntimeError, ValueError) as exc:

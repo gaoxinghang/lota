@@ -48,7 +48,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
     """检查工具注册、同步 Bash 参数和 Agent 的提示词。"""
     model = ToolCallingModel(responses=[AIMessage(content="done")])
     with patch("lota.agent.create_agent") as create:
-      build_agent(model, CronScheduler(), speak_replies=True)
+      build_agent(model, CronScheduler())
 
     create.assert_called_once()
     tools = create.call_args.kwargs["tools"]
@@ -61,20 +61,6 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
     self.assertNotIn("可用工具：", prompt)
     self.assertIn("到点会把定时计划的提示词当作用户消息执行。", prompt)
     self.assertIn("本次已注册的 MCP 工具：无。", prompt)
-    self.assertIn("最终回复会被语音播报。", prompt)
-
-
-  def test_default_registers_cron_without_playback_prompt(self):
-    """定时工具不依赖语音播报，默认提示词不提播报。"""
-    model = ToolCallingModel(responses=[AIMessage(content="done")])
-    with patch("lota.agent.create_agent") as create:
-      build_agent(model, CronScheduler())
-
-    options = create.call_args.kwargs
-    tool_names = {tool.__name__ for tool in options["tools"]}
-    self.assertTrue({"schedule_cron", "list_crons", "cancel_cron"} <= tool_names)
-    self.assertIn("定时计划", options["system_prompt"])
-    self.assertNotIn("播报", options["system_prompt"])
 
 
   async def test_cron_methods_work_as_tools(self):

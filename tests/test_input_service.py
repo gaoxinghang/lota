@@ -1,4 +1,4 @@
-"""离线验证语音后台的本机通信和清理行为。"""
+"""离线验证可选输入、消息处理和服务退出。"""
 
 import asyncio
 import json
@@ -27,7 +27,7 @@ from mcp.types import ErrorData
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
-from lota.inputs import handy, terminal
+from lota.inputs import terminal
 from lota.main import MAX_PENDING_MESSAGES, _reply, build_run_turn
 from lota.messages import MsgType, InputMessage
 from lota.tools.cron import CronScheduler
@@ -40,16 +40,14 @@ requires_web = unittest.skipUnless(
 FAKE_SERVER = '''
 import asyncio
 import os
-import signal
 import sys
 from contextlib import nullcontext
-from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from lota import main, voice
-from lota.inputs import handy, terminal
+from lota import main
+from lota.inputs import terminal
 from lota.tools import cron as cron_tools
 
 
@@ -77,40 +75,6 @@ class ObservedScheduler(cron_tools.CronScheduler):
       cron_checked.set()
 
 
-def fake_speak(reply):
-  """模拟一次可暂停的播报，并打印对话处理顺序。"""
-  if reply == "放行定时检查":
-    if not checking_cron.wait(3):
-      raise AssertionError("定时检查没有启动")
-    resume_cron.set()
-  if reply == "暂停播报":
-    if mode == "during_playback":
-      scheduler.schedule_cron("* * * * *", "定时任务", recurring=False)
-      cron_scheduled.set()
-      if not cron_checked.wait(3):
-        raise AssertionError("播报期间没有检查到期任务")
-    print("等待放行", file=sys.__stderr__, flush=True)
-    if sys.stdin.isatty():
-      signal.pause()
-    else:
-      sys.stdin.readline()
-  print(f"播报：{reply}", file=sys.__stderr__, flush=True)
-  if reply in {"最后一条", "定时任务", "接收期间到期"}:
-    raise KeyboardInterrupt
-
-
-real_receive = handy._receive
-
-
-def slow_receive(connection, messages):
-  """收到连接后停住，直到另一个线程查到刚登记的任务。"""
-  scheduler.schedule_cron("* * * * *", "接收期间到期", recurring=False)
-  cron_scheduled.set()
-  if not cron_checked.wait(3):
-    raise AssertionError("等待语音时没有检查定时任务")
-  real_receive(connection, messages)
-
-
 def build_scheduler(path):
   """用服务实际传入的路径初始化调度器。"""
   global scheduler
@@ -120,16 +84,26 @@ def build_scheduler(path):
   return scheduler
 
 
-if mode == "blocked_voice":
-  handy._receive = slow_receive
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
-  # 播报测试保留输入管道传递放行信号，单独替换终端输入。
+  # 仅伪终端测试使用真实输入框，其他测试用输入管道控制回合。
   terminal.collect_terminal = lambda messages, stop, on_escape: stop.wait()
 
 
 async def fake_turn(state):
-  """模拟一个等待取消的回合，并检查它未留到后续历史里。"""
+  """提供可等待放行或取消的替身回合。"""
   text = state["messages"][-1].text
+  if text == "放行定时检查":
+    if not await asyncio.to_thread(checking_cron.wait, 3):
+      raise AssertionError("定时检查没有启动")
+    resume_cron.set()
+  if text == "等待定时检查":
+    scheduler.schedule_cron("* * * * *", "定时任务", recurring=False)
+    cron_scheduled.set()
+    if not await asyncio.to_thread(cron_checked.wait, 3):
+      raise AssertionError("回合执行期间没有检查到期任务")
+  if text == "等待放行":
+    print(text, file=sys.__stderr__, flush=True)
+    await asyncio.to_thread(sys.stdin.readline)
   if text == "等待取消":
     print(text, file=sys.__stderr__, flush=True)
     try:
@@ -141,13 +115,23 @@ async def fake_turn(state):
   return state
 
 
+reply = main._reply
+
+
+async def reply_then_interrupt(run_turn, message):
+  """显示指定的最后一条回复后退出，方便断言完整输出。"""
+  await reply(run_turn, message)
+  if message.text == "定时任务":
+    raise KeyboardInterrupt
+
+
 agent = Mock(ainvoke=AsyncMock(side_effect=fake_turn))
 mcp_name = os.getenv("LOTA_TEST_MCP")
 mcp_tools = [SimpleNamespace(name=mcp_name)] if mcp_name else []
 
 
 def load_workspace_tools(path, sessions):
-  """确认语音服务从工作目录加载 MCP 配置。"""
+  """确认服务从工作目录加载 MCP 配置。"""
   assert path == Path.cwd() / "mcp.json", path
   return mcp_tools
 
@@ -173,21 +157,18 @@ with (
   patch.object(main, "build_model"),
   patch.object(main, "load_tools", side_effect=load_workspace_tools),
   patch.object(main, "CronScheduler", side_effect=build_scheduler),
-  patch.object(voice, "speak", fake_speak),
-  patch.object(main, "find_spec", side_effect=lambda name: (
-    object() if name in {"mlx_audio", "sounddevice"} else find_spec(name)
-  )),
+  patch.object(main, "_reply", reply_then_interrupt),
 ):
   main.main()
 '''
 
 
-class VoiceServiceTest(unittest.TestCase):
-  """用真实 socket 和替身模型、播报验证后台行为。"""
+class InputServiceTest(unittest.TestCase):
+  """用伪终端、网页和替身模型验证后台行为。"""
 
   def setUp(self):
-    """为每个测试准备独立的短路径，避免超过 Unix socket 路径限制。"""
-    home = tempfile.TemporaryDirectory(prefix="lota-", dir="/tmp")
+    """为每个测试准备独立的家目录和工作区。"""
+    home = tempfile.TemporaryDirectory(prefix="lota-")
     self.addCleanup(home.cleanup)
     self.workdir = Path(home.name) / "workspace"
     self.workdir.mkdir()
@@ -197,22 +178,7 @@ class VoiceServiceTest(unittest.TestCase):
       "HOME": home.name,
       "PYTHONPATH": os.pathsep.join(filter(None, (source_dir, python_path))),
     }
-    self.path = Path(home.name) / "Library/Application Support/lota/voice.sock"
-    self.server_command = [
-      sys.executable, "-c", FAKE_SERVER, "--handy", "--speak",
-    ]
-
-
-  def _forward(self, message):
-    """像 Handy 一样把转写放进钩子的标准输入。"""
-    return subprocess.run(
-      [sys.executable, "-c", (
-        "from lota.inputs.handy import forward_transcription; "
-        "forward_transcription()"
-      )],
-      input=message, env=self.env, capture_output=True,
-      text=True, encoding="utf-8", timeout=5,
-    )
+    self.server_command = [sys.executable, "-c", FAKE_SERVER]
 
 
   def _run_server(self):
@@ -259,7 +225,7 @@ class VoiceServiceTest(unittest.TestCase):
 
 
   def _read_terminal_until(self, fd, expected):
-    """读取伪终端，忽略颜色和光标控制码，直到出现预期文字。"""
+    """读取终端输出，忽略颜色和光标控制码，直到出现预期文字。"""
     deadline = monotonic() + 5
     output = bytearray()
     needle = expected.encode("utf-8")
@@ -294,24 +260,8 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertNotIn("mcp_local_echo", result.stdout)
 
 
-  def test_accepts_chinese_from_socket(self):
-    """验证中文转写和钩子报错，退出时清理 socket。"""
-    server = self._start()
-    self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
-    result = self._forward("你好\n测试语音")
-    self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertFalse(result.stdout or result.stderr)
-    self.assertEqual(self._read_line(server.stderr), "播报：你好")
-
-    self._stop(server)
-    self.assertFalse(self.path.exists())
-    result = self._forward("你好")
-    self.assertEqual((result.returncode, result.stdout), (0, ""))
-    self.assertIn("语音后台未运行", result.stderr)
-
-
-  def test_terminal_preserves_draft_when_voice_reply_arrives(self):
-    """显示语音回复时保留中文草稿和光标，退出后还原终端。"""
+  def test_terminal_edits_chinese_and_restores_settings_on_exit(self):
+    """支持用方向键编辑中文，退出后还原终端设置。"""
     master, slave = pty.openpty()
     self.addCleanup(os.close, master)
     self.addCleanup(os.close, slave)
@@ -326,13 +276,9 @@ class VoiceServiceTest(unittest.TestCase):
 
     os.write(master, "键盘入".encode("utf-8") + b"\x1b[D")
     self._read_terminal_until(master, "键盘入")
-    self.assertFalse(self._forward("语音输入").stderr)
-    self._read_terminal_until(master, "[lota] 语音输入")
-    self.assertEqual(self._read_line(server.stderr), "播报：语音输入")
 
     os.write(master, "输\r".encode("utf-8"))
     self._read_terminal_until(master, "[lota] 键盘输入")
-    self.assertEqual(self._read_line(server.stderr), "播报：键盘输入")
 
     os.write(master, b"\x03")
     server.wait(timeout=5)
@@ -353,23 +299,23 @@ class VoiceServiceTest(unittest.TestCase):
     os.write(master, "等待取消\r".encode("utf-8"))
     self.assertEqual(self._read_line(server.stderr), "等待取消")
 
+    os.write(master, "排队消息\r".encode("utf-8"))
+    self._read_terminal_until(master, "排队消息")
     os.write(master, "检查历史".encode("utf-8"))
     self._read_terminal_until(master, "检查历史")
-    self.assertFalse(self._forward("排队消息").stderr)
 
     os.write(master, b"\x1b")
-    output = self._read_terminal_until(master, "[lota] 已取消当前任务")
+    output = self._read_terminal_until(master, "[lota] 排队消息")
     self.assertIn("替身回合已结束", output)
-    self.assertEqual(self._read_line(server.stderr), "播报：排队消息")
+    self.assertIn("[lota] 已取消当前任务", output)
 
     os.write(master, b"\r")
     self._read_terminal_until(master, "[lota] 检查历史")
-    self.assertEqual(self._read_line(server.stderr), "播报：检查历史")
 
 
   @requires_web
-  def test_web_queues_during_playback_and_closes_on_exit(self):
-    """网页在播报前拿到回复，播报期间仍可提交下一条。"""
+  def test_web_queues_during_turn_and_closes_on_exit(self):
+    """网页可在当前回合未完成时提交下一条，退出时关闭监听。"""
     self.server_command.append("--web")
     (self.workdir / ".env").write_text(
       "LOTA_WEB_PASSWORD=测试密码\n", encoding="utf-8",
@@ -399,7 +345,7 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertIn('data-authenticated="true"', page.read().decode())
 
     client.request(
-      "POST", "/messages", json.dumps({"text": "暂停播报"}), headers,
+      "POST", "/messages", json.dumps({"text": "等待放行"}), headers,
     )
     result = client.getresponse()
     self.assertEqual(result.status, 202)
@@ -408,10 +354,10 @@ class VoiceServiceTest(unittest.TestCase):
     client.request("GET", f"/messages/{first_id}", headers=headers)
     result = client.getresponse()
     self.assertEqual(result.status, 200)
-    self.assertEqual(json.load(result), {"status": "done", "reply": "暂停播报"})
+    self.assertEqual(json.load(result), {"status": "pending"})
 
     client.request(
-      "POST", "/messages", json.dumps({"text": "  最后一条  "}), headers,
+      "POST", "/messages", json.dumps({"text": "  第二条  "}), headers,
     )
     result = client.getresponse()
     self.assertEqual(result.status, 202)
@@ -422,12 +368,16 @@ class VoiceServiceTest(unittest.TestCase):
     self.assertEqual(result.status, 200)
     self.assertEqual(json.load(result), {"status": "pending"})
     self.assertEqual(result.getheader("Cache-Control"), "no-store")
+    server.stdin.write("\n")
+    server.stdin.flush()
+    self._read_terminal_until(server.stdout.fileno(), "[lota] 第二条")
+    client.request("GET", f"/messages/{first_id}", headers=headers)
+    result = client.getresponse()
+    self.assertEqual(result.status, 200)
+    self.assertEqual(json.load(result), {"status": "done", "reply": "等待放行"})
     client.close()
-
-    output, playback = server.communicate(input="\n", timeout=5)
-    self.assertEqual(server.returncode, 0, playback)
-    self.assertIn("[lota] 最后一条", output)
-    self.assertEqual(playback.splitlines(), ["播报：暂停播报", "播报：最后一条"])
+    self._stop(server)
+    self.assertEqual(server.returncode, 0)
     with socket.create_server(
       (client.host, client.port), family=socket.AF_INET6,
     ):
@@ -457,128 +407,30 @@ class VoiceServiceTest(unittest.TestCase):
       self.assertEqual(client.post("/messages", json=prompt).status_code, 202)
 
 
-  def test_refuses_second_server(self):
-    """重复启动不会替换原有后台的 socket。"""
-    self._start()
-    result = self._run_server()
-    self.assertEqual(result.returncode, 1)
-    self.assertIn("已在运行", result.stderr)
-    self.assertFalse(self._forward("仍能接收").stderr)
+  @requires_web
+  def test_web_rejects_messages_when_queue_is_full(self):
+    """网页队列满时返回 429，不丢弃已入队的消息。"""
+    from fastapi.testclient import TestClient
+    from lota.inputs.web import build_web_app
 
-
-  def test_recovers_after_forced_exit(self):
-    """异常退出留下 socket 时，下次启动可以恢复。"""
-    server = self._start()
-    server.kill()
-    self._stop(server)
-    self.assertTrue(self.path.is_socket())
-    self._start()
-    self.assertFalse(self._forward("恢复后接收").stderr)
-
-
-  def test_accepts_existing_directory_under_private_home(self):
-    """私有用户目录内已存在的 socket 目录无需调整权限。"""
-    self.path.parent.mkdir(parents=True)
-    self.path.parent.chmod(0o755)
-    self._start()
-    result = self._forward("你好")
-    self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertFalse(result.stdout or result.stderr)
-
-
-  def test_rejects_empty_and_oversized_messages(self):
-    """发送端在连接之前就拒绝空白或过大的消息。"""
-    cases = [(" \n", "不能为空"), ("你" * 6_000, "不能超过")]
-    for message, error in cases:
-      with self.subTest(error=error):
-        result = self._forward(message)
-        self.assertEqual((result.returncode, result.stdout), (0, ""))
-        self.assertIn(error, result.stderr)
-
-
-  def test_rejects_invalid_utf8_without_stopping_server(self):
-    """绕过发送命令的乱码不会收到回执，也不会使后台退出。"""
-    self._start()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-      client.settimeout(2)
-      client.connect(str(self.path))
-      client.sendall(b"\xff")
-      client.shutdown(socket.SHUT_WR)
-      self.assertEqual(client.recv(16), b"")
-    self.assertFalse(self._forward("下一条正常消息").stderr)
-
-
-  def test_times_out_without_acknowledgement(self):
-    """连接有人监听但迟迟没有回执时，不无限等待。"""
-    self.path.parent.mkdir(mode=0o700, parents=True)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-      listener.bind(str(self.path))
-      listener.listen()
-      result = self._forward("你好")
-    self.assertEqual((result.returncode, result.stdout), (0, ""))
-    self.assertIn("回执超时", result.stderr)
-
-
-  def test_acknowledges_and_queues_messages_while_speaking(self):
-    """播报时仍可确认入队；队满拒绝，之后按顺序播报。"""
-    server = self._start()
-    self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server.stderr), "等待放行")
-
-    queued = [f"等待 {i}" for i in range(MAX_PENDING_MESSAGES - 1)]
-    queued.append("最后一条")
-    for message in queued:
-      result = self._forward(message)
-      self.assertEqual(result.returncode, 0, result.stderr)
-      self.assertFalse(result.stdout or result.stderr)
-    result = self._forward("不应播报")
-    self.assertEqual((result.returncode, result.stdout), (0, ""))
-    self.assertIn("队列已满", result.stderr)
-
-    output, playback = server.communicate(input="\n", timeout=5)
-    messages = ["暂停播报", *queued]
+    messages = Queue(maxsize=MAX_PENDING_MESSAGES)
+    app = build_web_app(messages, 128, password="测试密码")
+    with TestClient(app) as client:
+      login = client.post("/login", json={"password": "测试密码"})
+      self.assertEqual(login.status_code, 204)
+      for index in range(MAX_PENDING_MESSAGES):
+        response = client.post("/messages", json={"text": str(index)})
+        self.assertEqual(response.status_code, 202)
+      response = client.post("/messages", json={"text": "不应入队"})
+      self.assertEqual(response.status_code, 429)
     self.assertEqual(
-      output,
-      "".join(
-        f"[语音] {message}\n\n[lota] {message}\n\n" for message in messages
-      ),
+      [messages.get_nowait().text for _ in range(MAX_PENDING_MESSAGES)],
+      [str(index) for index in range(MAX_PENDING_MESSAGES)],
     )
-    self.assertEqual(
-      playback.splitlines(), [f"播报：{message}" for message in messages],
-    )
-
-
-  def test_interrupt_stops_only_current_playback(self):
-    """播报中按 Ctrl+C，保留文字并继续处理已入队的消息。"""
-    server = self._start()
-    self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server.stderr), "等待放行")
-    self.assertFalse(self._forward("最后一条").stderr)
-
-    server.send_signal(signal.SIGINT)
-    self.assertEqual(self._read_line(server.stderr), "播报：最后一条")
-    output, _ = server.communicate(timeout=5)
-    self.assertEqual(server.returncode, 0)
-    self.assertIn("[lota] 暂停播报", output)
-    self.assertIn("[voice] 已停止播报", output)
-
-
-  def test_terminal_interrupt_preserves_draft_during_playback(self):
-    """播报时按 Ctrl+C 只停播报，已有草稿仍能发送。"""
-    server, master = self._start_terminal()
-    self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server.stderr), "等待放行")
-    os.write(master, "继续输入".encode("utf-8"))
-    self._read_terminal_until(master, "继续输入")
-
-    os.write(master, b"\x03")
-    self._read_terminal_until(master, "[voice] 已停止播报")
-    os.write(master, b"\r")
-    self.assertEqual(self._read_line(server.stderr), "播报：继续输入")
 
 
   def test_interrupt_while_idle_exits(self):
-    """空闲时按 Ctrl+C 退出并清理 socket，不留下新的输入框。"""
+    """空闲时按 Ctrl+C 退出，不留下新的输入框。"""
     server, master = self._start_terminal()
     os.write(master, b"\x03")
     server.wait(timeout=5)
@@ -588,19 +440,18 @@ class VoiceServiceTest(unittest.TestCase):
       output.extend(os.read(master, 4096))
     self.assertNotIn("[输入]".encode("utf-8"), output)
     self.assertEqual(server.returncode, 0)
-    self.assertFalse(self.path.exists())
 
 
-  def test_runs_due_job_without_voice_input(self):
-    """即使没有发送文字，后台也会执行并播报到期任务。"""
+  def test_runs_due_job_while_idle(self):
+    """即使没有发送文字，后台也会执行到期任务并显示回复。"""
     self.env["LOTA_TEST_CRON"] = "1"
     result = self._run_server()
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertIn("播报：定时任务", result.stderr)
+    self.assertIn("[lota] 定时任务", result.stdout)
 
 
   def test_runs_saved_job_after_server_restarts(self):
-    """第一次启动只登记，第二次启动自动执行并播报。"""
+    """第一次启动只登记，第二次启动自动执行并显示回复。"""
     self.env["LOTA_TEST_CRON"] = "seed"
     self._stop(self._start())
     self.assertTrue((self.workdir / ".cron.json").is_file())
@@ -608,56 +459,29 @@ class VoiceServiceTest(unittest.TestCase):
     del self.env["LOTA_TEST_CRON"]
     result = self._run_server()
     self.assertEqual(result.returncode, 0, result.stderr)
-    self.assertIn("播报：定时任务", result.stderr)
+    self.assertIn("[lota] 定时任务", result.stdout)
 
 
-  def test_collects_due_job_while_playing_voice_reply(self):
-    """播报未结束就检查到期任务，等播报结束后再执行它。"""
-    self.env["LOTA_TEST_CRON"] = "during_playback"
-    server = self._start()
-    self.assertFalse(self._forward("暂停播报").stderr)
-    self.assertEqual(self._read_line(server.stderr), "等待放行")
+  def test_collects_due_job_during_turn(self):
+    """当前回合尚未结束时检查到期任务，等回合结束后再执行。"""
+    server, master = self._start_terminal()
+    os.write(master, "等待定时检查\r".encode("utf-8"))
+    output = self._read_terminal_until(master, "[lota] 定时任务")
+    self.assertIn("[lota] 等待定时检查", output)
+    server.wait(timeout=5)
+    self.assertEqual(server.returncode, 0)
 
-    _, playback = server.communicate(input="\n", timeout=5)
-    self.assertEqual(playback.splitlines(), ["播报：暂停播报", "播报：定时任务"])
 
-
-  def test_voice_does_not_wait_for_cron_check(self):
-    """定时检查未放行时仍能接收语音消息。"""
+  def test_terminal_does_not_wait_for_cron_check(self):
+    """定时检查未放行时，终端仍能接收并回复消息。"""
     self.env["LOTA_TEST_CRON"] = "blocked_cron"
-    server = self._start()
-    result = self._forward("放行定时检查")
-    self.assertFalse(result.stderr, result.stderr)
-    self.assertEqual(self._read_line(server.stderr), "播报：放行定时检查")
-
-
-  def test_cron_check_does_not_wait_for_voice_receive(self):
-    """语音连接未读完时也能检查定时任务。"""
-    self.env["LOTA_TEST_CRON"] = "blocked_voice"
-    server = self._start()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-      client.settimeout(4)
-      client.connect(str(self.path))
-      self.assertEqual(self._read_line(server.stderr), "播报：接收期间到期")
-    _, playback = server.communicate(timeout=5)
-    self.assertEqual(server.returncode, 0, playback)
+    _, master = self._start_terminal()
+    os.write(master, "放行定时检查\r".encode("utf-8"))
+    self._read_terminal_until(master, "[lota] 放行定时检查")
 
 
 class InputQueueTest(unittest.TestCase):
-  """验证终端和语音入队时带上各自的来源。"""
-
-  def test_voice_message_has_voice_type(self):
-    """用本机 socket 验证语音来源标记。"""
-    messages = Queue()
-    connection, client = socket.socketpair()
-    with connection, client:
-      client.sendall("语音输入".encode("utf-8"))
-      client.shutdown(socket.SHUT_WR)
-      handy._receive(connection, messages)
-    self.assertEqual(
-      messages.get_nowait(), InputMessage("语音输入", MsgType.VOICE),
-    )
-
+  """验证终端消息入队时带有来源标记。"""
 
   def test_terminal_message_has_terminal_type(self):
     """模拟终端送来一行文字，验证键盘来源标记。"""
@@ -673,8 +497,8 @@ class InputQueueTest(unittest.TestCase):
     self.assertTrue(messages.empty())
 
 
-class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
-  """离线验证语音 Agent 的工具、历史和播报。"""
+class TurnTest(unittest.IsolatedAsyncioTestCase):
+  """离线验证工具、对话历史和文字回复。"""
 
   def setUp(self):
     """把工具和记忆目录放在测试专用工作区。"""
@@ -687,7 +511,7 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.display_input = self.enterContext(patch.object(terminal, "print_input"))
 
 
-  async def test_voice_turn_uses_agent_tools_and_keeps_history(self):
+  async def test_turn_uses_agent_tools_and_keeps_history(self):
     """执行真实的工作区文件工具，并把结果保留到下一轮。"""
     (self.workdir / "demo.txt").write_text("测试内容", encoding="utf-8")
     model = ToolCallingModel(responses=[
@@ -709,29 +533,21 @@ class VoiceTurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(context[-1].text, "刚才读到了什么？")
 
 
-  async def test_turn_or_playback_failure_does_not_stop_later_replies(self):
-    """无论模型还是播放器失败，下一轮仍能播报。"""
-    run_turn = AsyncMock(
-      side_effect=[RuntimeError("模型错误"), "回复 2", "回复 3"],
-    )
-    speak = Mock(side_effect=[OSError("声卡错误"), None])
+  async def test_turn_failure_does_not_stop_later_replies(self):
+    """模型出错后，下一轮仍能在终端显示文字回复。"""
+    run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), "回复 2"])
     with patch("builtins.print") as output:
-      for message in ["第一条", "第二条", "第三条"]:
-        await _reply(run_turn, InputMessage(message, MsgType.VOICE), speak)
+      for message in ["第一条", "第二条"]:
+        await _reply(run_turn, InputMessage(message, MsgType.TERMINAL))
 
-    self.assertEqual([call.args for call in speak.call_args_list], [
-      ("回复 2",), ("回复 3",),
-    ])
-    self.display_input.assert_any_call("[语音]", "第一条")
-    self.display.assert_any_call("回复 2")
-    output.assert_any_call("[voice] 对话失败：RuntimeError", flush=True)
-    output.assert_any_call("[voice] 播报失败：声卡错误", flush=True)
+    self.display_input.assert_not_called()
+    self.display.assert_called_once_with("回复 2")
+    output.assert_called_once_with("[lota] 对话失败：RuntimeError", flush=True)
 
 
   async def test_input_labels_do_not_change_model_input(self):
     """非终端输入按来源显示标签，模型仍只收到原文。"""
     for source, label in (
-      (MsgType.VOICE, "[语音]"),
       (MsgType.CRON, "[定时]"),
       (MsgType.WEB, "[网页]"),
     ):
