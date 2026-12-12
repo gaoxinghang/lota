@@ -2,6 +2,9 @@
 
 import sys
 from langchain.agents import create_agent
+from langchain.agents.middleware import (
+  ModelCallLimitMiddleware, ToolCallLimitMiddleware,
+)
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
@@ -16,6 +19,10 @@ from lota.tools.search import web_search
 from lota.tools.shell import bash
 from lota.tools.skills import SkillLoader
 from lota.tools.weather import get_weather
+
+
+MAX_MODEL_CALLS = 50
+MAX_TOOL_CALLS = 100
 
 
 def build_agent(
@@ -67,6 +74,8 @@ def build_agent(
       *mcp_tools,
     ],
     middleware=[
+      ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
+      ToolCallLimitMiddleware(run_limit=MAX_TOOL_CALLS, exit_behavior="end"),
       build_tool_logging(),
       permission_middleware,
       build_context_compact(model),
@@ -74,6 +83,5 @@ def build_agent(
     ],
   ).with_config(
     max_concurrency=1,
-    # 原循环没有次数限制，避免框架默认步数上限提前结束任务。
-    recursion_limit=sys.maxsize,
+    recursion_limit=sys.maxsize,  # 按调用次数限额，不按图步数。
   )

@@ -23,6 +23,7 @@ from lota.tools.mcp import load_tools
 
 
 MAX_PENDING_MESSAGES = 8
+TURN_TIMEOUT_SECONDS = 15 * 60
 INPUT_LABELS = {
   MsgType.CRON: "[定时]",
   MsgType.WEB: "[网页]",
@@ -47,7 +48,15 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
     """执行一轮，只在成功后更新历史。"""
     nonlocal history
     messages = [*history, HumanMessage(content=query)]
-    result = await agent.ainvoke({"messages": messages})
+    timeout = asyncio.timeout(TURN_TIMEOUT_SECONDS)
+    try:
+      async with timeout:
+        result = await agent.ainvoke({"messages": messages})
+    except TimeoutError:
+      if not timeout.expired():
+        raise
+      return "本轮任务已超时，已停止等待，部分操作可能仍在执行。"
+
     history = result["messages"]
     return history[-1].text
 

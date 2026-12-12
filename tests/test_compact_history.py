@@ -27,13 +27,15 @@ class CompactHistoryTest(unittest.IsolatedAsyncioTestCase):
 
 
   def test_four_steps_share_one_node(self):
-    """确认四步压缩共享一个模型前节点。"""
+    """确认先检查模型限额，再由一个节点完成四步压缩。"""
     model = ToolCallingModel(responses=[AIMessage(content="完成")])
     graph = build_agent(model, CronScheduler()).get_graph()
     nodes = {name for name in graph.nodes if name.endswith(".before_model")}
+    limit = "ModelCallLimitMiddleware.before_model"
     compact = "context_compact.before_model"
-    self.assertEqual(nodes, {compact})
+    self.assertEqual(nodes, {limit, compact})
     edges = {(edge.source, edge.target) for edge in graph.edges}
+    self.assertIn((limit, compact), edges)
     self.assertIn((compact, "model"), edges)
 
 

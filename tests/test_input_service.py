@@ -535,6 +535,67 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(context[-1].text, "刚才读到了什么？")
 
 
+  async def test_model_limit_keeps_history_and_resets_next_turn(self):
+    """模型超限时保留工具结果，下一轮重新计数。"""
+    model = ToolCallingModel(responses=[
+      AIMessage(content="", tool_calls=[{
+        "name": "list_crons", "args": {}, "id": "list",
+      }]),
+      AIMessage(content="已继续"),
+    ])
+    with patch("lota.agent.MAX_MODEL_CALLS", 1):
+      run_turn = build_run_turn(build_agent(model, CronScheduler()))
+
+    self.assertIn("limit", await run_turn("查看计划"))
+    self.assertEqual(len(model.calls), 1)
+    self.assertEqual(await run_turn("继续"), "已继续")
+    self.assertTrue(any(
+      isinstance(item, ToolMessage) and item.tool_call_id == "list"
+      for item in model.calls[-1]
+    ))
+
+
+  async def test_tool_limit_stops_before_extra_write(self):
+    """同一轮跨批次累计工具次数，超限请求不写入文件。"""
+    model = ToolCallingModel(responses=[
+      AIMessage(content="", tool_calls=[{
+        "name": "write_file", "id": name,
+        "args": {"path": name, "content": "test"},
+      }])
+      for name in ("first.txt", "second.txt")
+    ] + [AIMessage(content="完成")])
+    with patch("lota.agent.MAX_TOOL_CALLS", 1):
+      run_turn = build_run_turn(build_agent(model, CronScheduler()))
+
+    self.assertIn("limit", await run_turn("写两个文件"))
+    self.assertTrue((self.workdir / "first.txt").exists())
+    self.assertFalse((self.workdir / "second.txt").exists())
+    self.assertEqual(len(model.calls), 2)
+
+
+  async def test_turn_timeout_skips_history_and_allows_next_turn(self):
+    """超时后继续处理下一轮，不把超时输入加入历史。"""
+    async def wait_for_reply(state):
+      await asyncio.sleep(0)
+      return state
+
+    agent = Mock(ainvoke=AsyncMock(side_effect=wait_for_reply))
+    run_turn = build_run_turn(agent)
+    with patch("lota.main.TURN_TIMEOUT_SECONDS", 0):
+      self.assertIn("超时", await run_turn("等待"))
+
+    self.assertEqual(await run_turn("继续"), "继续")
+    messages = agent.ainvoke.await_args.args[0]["messages"]
+    self.assertEqual([item.text for item in messages], ["继续"])
+
+
+  async def test_inner_timeout_propagates(self):
+    """模型自己的超时不应被误报为整轮超时。"""
+    agent = Mock(ainvoke=AsyncMock(side_effect=TimeoutError("模型超时")))
+    with self.assertRaisesRegex(TimeoutError, "模型超时"):
+      await build_run_turn(agent)("测试")
+
+
   async def test_turn_failure_does_not_stop_later_replies(self):
     """模型出错后，下一轮仍能在终端显示文字回复。"""
     run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), "回复 2"])
