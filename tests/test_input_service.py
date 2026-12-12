@@ -614,20 +614,57 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(len(model.calls), 2)
 
 
-  async def test_turn_timeout_skips_history_and_allows_next_turn(self):
-    """超时后继续处理下一轮，不把超时输入加入历史。"""
-    async def wait_for_reply(state, *, stream_mode):
-      yield "values", state
+  async def test_timeout_before_first_state_keeps_query(self):
+    """首个状态返回前超时也保留用户请求和超时提示。"""
+    async def stream(state, *, stream_mode):
       await asyncio.sleep(0)
+      yield "values", state
 
-    agent = Mock(astream=Mock(side_effect=wait_for_reply))
+    agent = Mock(astream=Mock(side_effect=stream))
     run_turn = build_run_turn(agent)
     with patch("lota.main.TURN_TIMEOUT_SECONDS", 0):
-      self.assertIn("超时", await run_turn("等待"))
+      reply = await run_turn("等待")
 
+    self.assertIn("超时", reply)
     self.assertEqual(await run_turn("继续"), "继续")
     messages = agent.astream.call_args.args[0]["messages"]
-    self.assertEqual([item.text for item in messages], ["继续"])
+    self.assertEqual([item.text for item in messages], ["等待", reply, "继续"])
+
+
+  async def test_timeout_keeps_progress_and_pairs_pending_calls(self):
+    """保留最新状态中的工具结果，只补齐没有结果的调用。"""
+    request = AIMessage(content="", tool_calls=[
+      {"name": "list_crons", "args": {}, "id": call_id}
+      for call_id in ("done", "pending", "queued")
+    ])
+    result = ToolMessage(content="计划列表", tool_call_id="done")
+
+    async def stream(state, *, stream_mode):
+      yield "values", state
+      if state["messages"][-1].text == "查看计划":
+        yield "values", {"messages": [*state["messages"], request, result]}
+        await asyncio.sleep(0)
+
+    agent = Mock(astream=Mock(side_effect=stream))
+    run_turn = build_run_turn(agent)
+    with patch("lota.main.TURN_TIMEOUT_SECONDS", 0):
+      reply = await run_turn("查看计划")
+
+    self.assertIn("超时", reply)
+    self.display.assert_called_once_with(reply)
+    await run_turn("继续")
+    messages = agent.astream.call_args.args[0]["messages"]
+    self.assertEqual(messages[1:3], [request, result])
+    pending, queued, notice, query = messages[3:]
+    self.assertEqual(
+      [pending.tool_call_id, queued.tool_call_id], ["pending", "queued"],
+    )
+    for item in (pending, queued):
+      self.assertEqual(item.name, "list_crons")
+      self.assertEqual(item.status, "error")
+      self.assertIn("结果未知", item.text)
+    self.assertIsInstance(notice, AIMessage)
+    self.assertEqual((notice.text, query.text), (reply, "继续"))
 
 
   async def test_inner_timeout_propagates(self):

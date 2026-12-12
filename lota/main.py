@@ -10,7 +10,7 @@ from threading import Event, Thread
 from typing import Any
 from dotenv import dotenv_values
 from langchain_core.messages import (
-  AIMessage, AIMessageChunk, BaseMessage, HumanMessage,
+  AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage,
 )
 from langgraph.graph.state import CompiledStateGraph
 from mcp import McpError
@@ -35,6 +35,35 @@ INPUT_LABELS = {
 type RunTurn = Callable[[str], Coroutine[Any, Any, str]]
 
 
+def _missing_tool_results(messages: list[BaseMessage]) -> list[ToolMessage]:
+  """补齐超时打断的最后一批工具调用，确保下一轮消息成对。
+
+  Args:
+      messages: 超时前收到的最新消息列表。
+
+  Returns:
+      仅为缺少结果的调用生成的结果未知提示。
+  """
+  completed = set()
+  for message in reversed(messages):
+    if isinstance(message, ToolMessage):
+      completed.add(message.tool_call_id)
+      continue
+
+    if isinstance(message, AIMessage):
+      return [
+        ToolMessage(
+          content="任务超时，工具执行结果未知，请先核实实际状态。",
+          tool_call_id=call["id"], name=call["name"], status="error",
+        )
+        for call in message.tool_calls if call["id"] not in completed
+      ]
+
+    break
+
+  return []
+
+
 def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   """创建逐段显示回复并保留对话历史的回合函数。
 
@@ -47,7 +76,7 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   history: list[BaseMessage] = []
 
   async def run_turn(query: str) -> str:
-    """流式显示主模型文字，只在成功后更新历史。"""
+    """流式显示主模型文字，正常结束或整轮超时时更新历史。"""
     nonlocal history
     messages = [*history, HumanMessage(content=query)]
     timeout = asyncio.timeout(TURN_TIMEOUT_SECONDS)
@@ -77,6 +106,9 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
       if not timeout.expired():
         raise
       reply = "本轮任务已超时，已停止等待，部分操作可能仍在执行。"
+      history = [
+        *messages, *_missing_tool_results(messages), AIMessage(content=reply),
+      ]
     else:
       history = messages
       reply = history[-1].text
