@@ -20,8 +20,8 @@ from pathlib import Path
 from queue import Queue
 from threading import Event
 from time import monotonic
-from unittest.mock import AsyncMock, Mock, patch
-from langchain_core.messages import AIMessage, ToolMessage
+from unittest.mock import AsyncMock, Mock, call, patch
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from mcp import McpError
 from mcp.types import ErrorData
 from fake_model import ToolCallingModel
@@ -45,7 +45,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
+from langchain_core.messages import AIMessageChunk
 from lota import main
 from lota.inputs import terminal
 from lota.tools import cron as cron_tools
@@ -89,8 +90,10 @@ if os.getenv("LOTA_TEST_TERMINAL") != "1":
   terminal.collect_terminal = lambda messages, stop, on_escape: stop.wait()
 
 
-async def fake_turn(state):
+async def fake_turn(state, *, stream_mode):
   """提供可等待放行或取消的替身回合。"""
+  assert set(stream_mode) == {"values", "messages"}
+  yield "values", state
   text = state["messages"][-1].text
   if text == "放行定时检查":
     if not await asyncio.to_thread(checking_cron.wait, 3):
@@ -105,6 +108,8 @@ async def fake_turn(state):
     print(text, file=sys.__stderr__, flush=True)
     await asyncio.to_thread(sys.stdin.readline)
   if text == "等待取消":
+    chunk = AIMessageChunk(content="正在回复")
+    yield "messages", (chunk, {"langgraph_node": "model"})
     print(text, file=sys.__stderr__, flush=True)
     try:
       await asyncio.Future()
@@ -112,7 +117,6 @@ async def fake_turn(state):
       print("替身回合已结束", flush=True)
   if text == "检查历史":
     assert all(message.text != "等待取消" for message in state["messages"])
-  return state
 
 
 reply = main._reply
@@ -125,7 +129,7 @@ async def reply_then_interrupt(run_turn, message):
     raise KeyboardInterrupt
 
 
-agent = Mock(ainvoke=AsyncMock(side_effect=fake_turn))
+agent = SimpleNamespace(astream=fake_turn)
 mcp_name = os.getenv("LOTA_TEST_MCP")
 mcp_tools = [SimpleNamespace(name=mcp_name)] if mcp_name else []
 
@@ -299,6 +303,7 @@ class InputServiceTest(unittest.TestCase):
     self._read_terminal_until(master, "[输入]")
     os.write(master, "等待取消\r".encode("utf-8"))
     self.assertEqual(self._read_line(server.stderr), "等待取消")
+    self._read_terminal_until(master, "[lota] 正在回复")
 
     os.write(master, "排队消息\r".encode("utf-8"))
     self._read_terminal_until(master, "排队消息")
@@ -535,6 +540,42 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(context[-1].text, "刚才读到了什么？")
 
 
+  async def test_streams_only_model_text_and_returns_complete_web_reply(self):
+    """终端即时显示正文且不重复，网页和下一轮拿到完整回复。"""
+    answer = AIMessage(content="你好")
+    reply = Future()
+
+    async def stream(state, *, stream_mode):
+      yield "values", state
+      if state["messages"][-1].text == "继续":
+        return
+      metadata = {"langgraph_node": "model"}
+      yield "messages", (
+        AIMessageChunk(content="内部摘要"),
+        {"langgraph_node": "context_compact.before_model"},
+      )
+      yield "messages", (AIMessageChunk(content=""), metadata)
+      yield "messages", (AIMessageChunk(content="你"), metadata)
+      chunks.assert_called_once_with("你", first=True)
+      self.assertFalse(reply.done())
+      yield "messages", (AIMessageChunk(content="好"), metadata)
+      yield "values", {"messages": [*state["messages"], answer]}
+
+    agent = Mock(astream=Mock(side_effect=stream))
+    run_turn = build_run_turn(agent)
+    with patch.object(terminal, "print_chunk") as chunks:
+      await _reply(run_turn, InputMessage("问好", MsgType.WEB, reply))
+
+    self.assertEqual(chunks.call_args_list, [
+      call("你", first=True), call("好", first=False),
+    ])
+    self.display.assert_not_called()
+    self.assertEqual(reply.result(timeout=0), "你好")
+    await run_turn("继续")
+    messages = agent.astream.call_args.args[0]["messages"]
+    self.assertEqual(messages[-2], answer)
+
+
   async def test_model_limit_keeps_history_and_resets_next_turn(self):
     """模型超限时保留工具结果，下一轮重新计数。"""
     model = ToolCallingModel(responses=[
@@ -575,30 +616,35 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
 
   async def test_turn_timeout_skips_history_and_allows_next_turn(self):
     """超时后继续处理下一轮，不把超时输入加入历史。"""
-    async def wait_for_reply(state):
+    async def wait_for_reply(state, *, stream_mode):
+      yield "values", state
       await asyncio.sleep(0)
-      return state
 
-    agent = Mock(ainvoke=AsyncMock(side_effect=wait_for_reply))
+    agent = Mock(astream=Mock(side_effect=wait_for_reply))
     run_turn = build_run_turn(agent)
     with patch("lota.main.TURN_TIMEOUT_SECONDS", 0):
       self.assertIn("超时", await run_turn("等待"))
 
     self.assertEqual(await run_turn("继续"), "继续")
-    messages = agent.ainvoke.await_args.args[0]["messages"]
+    messages = agent.astream.call_args.args[0]["messages"]
     self.assertEqual([item.text for item in messages], ["继续"])
 
 
   async def test_inner_timeout_propagates(self):
     """模型自己的超时不应被误报为整轮超时。"""
-    agent = Mock(ainvoke=AsyncMock(side_effect=TimeoutError("模型超时")))
+    agent = Mock(astream=Mock(side_effect=TimeoutError("模型超时")))
     with self.assertRaisesRegex(TimeoutError, "模型超时"):
       await build_run_turn(agent)("测试")
 
 
   async def test_turn_failure_does_not_stop_later_replies(self):
     """模型出错后，下一轮仍能在终端显示文字回复。"""
-    run_turn = AsyncMock(side_effect=[RuntimeError("模型错误"), "回复 2"])
+    async def stream(state, *, stream_mode):
+      if state["messages"][-1].text == "第一条":
+        raise RuntimeError("模型错误")
+      yield "values", {"messages": [AIMessage(content="回复 2")]}
+
+    run_turn = build_run_turn(Mock(astream=stream))
     with patch("builtins.print") as output:
       for message in ["第一条", "第二条"]:
         await _reply(run_turn, InputMessage(message, MsgType.TERMINAL))

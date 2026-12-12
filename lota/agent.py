@@ -38,7 +38,7 @@ def build_agent(
       mcp_tools: 启动时发现的 MCP 工具。
 
   Returns:
-      带按需技能加载的 Agent，使用 ainvoke 调用。
+      带按需技能加载的 Agent，使用 astream 获取回复片段和完整状态。
   """
   skill_loader = SkillLoader(workspace.WORKDIR)
   mcp_tools = mcp_tools or []

@@ -17,22 +17,27 @@ from lota.tools.cron import CronScheduler
 
 TERMINAL_SERVER = '''
 import sys
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import Mock, patch
 
 for name in ("fastapi", "lota.inputs.web"):
   sys.modules[name] = None
 
 from lota import main
 
-agent = SimpleNamespace(ainvoke=AsyncMock(side_effect=lambda state: state))
+
+async def echo(state, *, stream_mode):
+  """用输入模拟最后一次状态更新。"""
+  yield "values", state
+
+
+agent = Mock(astream=Mock(side_effect=echo))
 reply = main._reply
 
 
 async def reply_then_interrupt(run_turn, message):
   """处理两条消息后模拟用户退出。"""
   await reply(run_turn, message)
-  if agent.ainvoke.await_count == 2:
+  if agent.astream.call_count == 2:
     raise KeyboardInterrupt
 
 

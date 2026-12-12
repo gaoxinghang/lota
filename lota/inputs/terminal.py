@@ -94,6 +94,18 @@ def print_input(label: str, text: str) -> None:
   )
 
 
+def print_chunk(text: str, *, first: bool) -> None:
+  """立即显示主模型的文字片段，只在开头打印一次标签。
+
+  Args:
+      text: 本次新增的回复文字。
+      first: 是否为本条回复的首段。
+  """
+  if first:
+    Console(soft_wrap=True).print(Text("\n[lota] ", style="bold cyan"), end="")
+  print(text, end="", flush=True)
+
+
 def print_reply(reply: str, *, label_color: str = "cyan") -> None:
   """显示带彩色标签的终端回复。
 

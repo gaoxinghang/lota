@@ -9,7 +9,9 @@ from queue import Empty, Queue
 from threading import Event, Thread
 from typing import Any
 from dotenv import dotenv_values
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import (
+  AIMessage, AIMessageChunk, BaseMessage, HumanMessage,
+)
 from langgraph.graph.state import CompiledStateGraph
 from mcp import McpError
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -34,7 +36,7 @@ type RunTurn = Callable[[str], Coroutine[Any, Any, str]]
 
 
 def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
-  """创建一个保留对话历史的回合函数。
+  """创建逐段显示回复并保留对话历史的回合函数。
 
   Args:
       agent: 支持异步调用的 Agent。
@@ -45,20 +47,48 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
   history: list[BaseMessage] = []
 
   async def run_turn(query: str) -> str:
-    """执行一轮，只在成功后更新历史。"""
+    """流式显示主模型文字，只在成功后更新历史。"""
     nonlocal history
     messages = [*history, HumanMessage(content=query)]
     timeout = asyncio.timeout(TURN_TIMEOUT_SECONDS)
+    streaming = False
     try:
       async with timeout:
-        result = await agent.ainvoke({"messages": messages})
+        async for mode, data in agent.astream(
+          {"messages": messages}, stream_mode=["messages", "values"],
+        ):
+          if mode == "values":
+            messages = data["messages"]
+            last = messages[-1]
+            if streaming and isinstance(last, AIMessage) and last.tool_calls:
+              print("\n", flush=True)
+              streaming = False
+            continue
+
+          chunk, metadata = data
+          if (
+            metadata.get("langgraph_node") == "model"
+            and isinstance(chunk, AIMessageChunk)
+            and chunk.text
+          ):
+            terminal.print_chunk(chunk.text, first=not streaming)
+            streaming = True
     except TimeoutError:
       if not timeout.expired():
         raise
-      return "本轮任务已超时，已停止等待，部分操作可能仍在执行。"
+      reply = "本轮任务已超时，已停止等待，部分操作可能仍在执行。"
+    else:
+      history = messages
+      reply = history[-1].text
+      if streaming:
+        return reply
+    finally:
+      if streaming:
+        print("\n", flush=True)
 
-    history = result["messages"]
-    return history[-1].text
+    if reply.strip():
+      terminal.print_reply(reply)
+    return reply
 
   return run_turn
 
@@ -91,8 +121,6 @@ async def _reply(run_turn: RunTurn, message: InputMessage) -> None:
       print(f"[lota] 对话失败：{type(exc).__name__}", flush=True)
     reply = None
 
-  if reply and reply.strip():
-    terminal.print_reply(reply)
   if message.web_reply is not None:
     message.web_reply.set_result(reply)
 
