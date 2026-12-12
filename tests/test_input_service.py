@@ -14,16 +14,19 @@ import tempfile
 import termios
 import unittest
 from concurrent.futures import Future
+from contextlib import redirect_stdout
 from http.client import HTTPConnection
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 from queue import Queue
 from threading import Event
 from time import monotonic
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import AsyncMock, Mock, patch
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from mcp import McpError
 from mcp.types import ErrorData
+from prompt_toolkit.formatted_text import fragment_list_to_text
 from fake_model import ToolCallingModel
 from lota import workspace
 from lota.agent import build_agent
@@ -87,7 +90,7 @@ def build_scheduler(path):
 
 if os.getenv("LOTA_TEST_TERMINAL") != "1":
   # 仅伪终端测试使用真实输入框，其他测试用输入管道控制回合。
-  terminal.collect_terminal = lambda messages, stop, on_escape: stop.wait()
+  terminal.collect_terminal = lambda messages, stop, *_: stop.wait()
 
 
 async def fake_turn(state, *, stream_mode):
@@ -497,11 +500,42 @@ class InputQueueTest(unittest.TestCase):
       session.return_value.prompt_async = AsyncMock(
         side_effect=[" ", " keyboard ", EOFError],
       )
-      terminal.collect_terminal(messages, Event(), Mock())
+      session.return_value.app.layout.container = terminal.Window()
+      terminal.collect_terminal(
+        messages, Event(), Mock(), terminal.ReplyStream(),
+      )
     self.assertEqual(
       messages.get_nowait(), InputMessage("keyboard", MsgType.TERMINAL),
     )
     self.assertTrue(messages.empty())
+
+
+class ReplyStreamTest(unittest.TestCase):
+  """检查动态预览和终端历史之间的交接。"""
+
+  def test_preview_commits_complete_lines_and_flushes_tail_once(self):
+    """行尾片段只在预览区更新，换行或结束后再写入历史。"""
+    stream = terminal.ReplyStream()
+    with redirect_stdout(StringIO()) as output, patch.dict(os.environ, {
+      "NO_COLOR": "1", "TERM": "dumb",
+    }):
+      line = "项目目录：" + "文件夹" * 23 + "（浏览器）"
+      stream.write(line[:-2])
+      stream.write(line[-2:])
+      self.assertEqual(output.getvalue(), "")
+      self.assertEqual(
+        fragment_list_to_text(stream.preview()), f"[lota] {line}",
+      )
+
+      stream.write("\n第二行\n末")
+      self.assertEqual(output.getvalue(), f"\n[lota] {line}\n第二行\n")
+      self.assertEqual(fragment_list_to_text(stream.preview()), "末")
+      stream.write("尾")
+      stream.finish()
+      stream.finish()
+      self.assertEqual(stream.preview(), [])
+      self.assertFalse(stream.active)
+      self.assertEqual(output.getvalue(), f"\n[lota] {line}\n第二行\n末尾\n\n")
 
 
 class TurnTest(unittest.IsolatedAsyncioTestCase):
@@ -544,6 +578,7 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
     """终端即时显示正文且不重复，网页和下一轮拿到完整回复。"""
     answer = AIMessage(content="你好")
     reply = Future()
+    display = terminal.ReplyStream()
 
     async def stream(state, *, stream_mode):
       yield "values", state
@@ -556,19 +591,18 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
       )
       yield "messages", (AIMessageChunk(content=""), metadata)
       yield "messages", (AIMessageChunk(content="你"), metadata)
-      chunks.assert_called_once_with("你", first=True)
+      self.assertEqual(fragment_list_to_text(display.preview()), "[lota] 你")
       self.assertFalse(reply.done())
       yield "messages", (AIMessageChunk(content="好"), metadata)
       yield "values", {"messages": [*state["messages"], answer]}
 
     agent = Mock(astream=Mock(side_effect=stream))
-    run_turn = build_run_turn(agent)
-    with patch.object(terminal, "print_chunk") as chunks:
+    run_turn = build_run_turn(agent, display)
+    with redirect_stdout(StringIO()) as output:
       await _reply(run_turn, InputMessage("问好", MsgType.WEB, reply))
 
-    self.assertEqual(chunks.call_args_list, [
-      call("你", first=True), call("好", first=False),
-    ])
+    self.assertEqual(output.getvalue().count("你好"), 1)
+    self.assertEqual(display.preview(), [])
     self.display.assert_not_called()
     self.assertEqual(reply.result(timeout=0), "你好")
     await run_turn("继续")
@@ -612,6 +646,52 @@ class TurnTest(unittest.IsolatedAsyncioTestCase):
     self.assertTrue((self.workdir / "first.txt").exists())
     self.assertFalse((self.workdir / "second.txt").exists())
     self.assertEqual(len(model.calls), 2)
+
+
+  async def test_stream_ends_before_tools_and_restarts_with_label(self):
+    """工具前的文字与工具后的回答各自显示一次标签。"""
+    display = terminal.ReplyStream()
+    request = AIMessage(content="先看看", tool_calls=[
+      {"name": "list_crons", "args": {}, "id": "list"},
+    ])
+    result = ToolMessage(content="无", tool_call_id="list")
+
+    async def stream(state, *, stream_mode):
+      metadata = {"langgraph_node": "model"}
+      yield "messages", (AIMessageChunk(content="先看看"), metadata)
+      yield "values", {"messages": [request]}
+      self.assertFalse(display.active)
+      yield "values", {"messages": [request, result]}
+      yield "messages", (AIMessageChunk(content="没有计划"), metadata)
+      yield "values", {"messages": [request, result, AIMessage(content="没有计划")]}
+
+    run_turn = build_run_turn(Mock(astream=stream), display)
+    with redirect_stdout(StringIO()) as output:
+      self.assertEqual(await run_turn("查看计划"), "没有计划")
+    self.assertEqual(output.getvalue().count("[lota]"), 2)
+    self.assertFalse(display.active)
+
+
+  async def test_timeout_finishes_partial_line_before_notice(self):
+    """超时保留已显示的片段，清空预览后再打印超时提示。"""
+    display = terminal.ReplyStream()
+
+    async def stream(state, *, stream_mode):
+      chunk = AIMessageChunk(content="未完成")
+      yield "messages", (chunk, {"langgraph_node": "model"})
+      await asyncio.sleep(0)
+
+    run_turn = build_run_turn(Mock(astream=stream), display)
+    with (
+      patch("lota.main.TURN_TIMEOUT_SECONDS", 0),
+      redirect_stdout(StringIO()) as output,
+    ):
+      reply = await run_turn("等待")
+
+    self.assertIn("超时", reply)
+    self.assertEqual(output.getvalue().count("未完成"), 1)
+    self.assertFalse(display.active)
+    self.display.assert_called_once_with(reply)
 
 
   async def test_timeout_before_first_state_keeps_query(self):

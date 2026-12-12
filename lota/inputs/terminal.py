@@ -9,8 +9,11 @@ from queue import Full, Queue
 from threading import Event
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app_session
+from prompt_toolkit.filters import Condition, is_done
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 from rich.console import Console
 from rich.text import Text
@@ -22,10 +25,68 @@ from lota.messages import (
 INPUT_COLOR = "green"
 
 
+class ReplyStream:
+  """在输入框上方预览未完成的行，只把完整行写入终端历史。"""
+
+  def __init__(self) -> None:
+    """创建一个供回合和终端输入线程共用的显示区域。"""
+    self._line = ""
+    self._first_line = True
+
+
+  @property
+  def active(self) -> bool:
+    """当前回复是否已开始流式显示。"""
+    return bool(self._line) or not self._first_line
+
+
+  def preview(self) -> list[tuple[str, str]]:
+    """生成输入框上方的预览。
+
+    Returns:
+        未完成行的样式和文字片段，没有待显示的文字时为空列表。
+    """
+    line = self._line
+    if not line:
+      return []
+    parts = [("bold ansicyan", "[lota] ")] if self._first_line else []
+    parts.extend([("", line), ("[SetCursorPosition]", "")])  # 长行跟随末尾。
+    return parts
+
+
+  def write(self, text: str) -> None:
+    """提交完整行，刷新末尾未换行的文字。
+
+    Args:
+        text: 本次新增的主模型回复片段。
+    """
+    lines, newline, self._line = (self._line + text).rpartition("\n")
+    if newline:
+      if self._first_line:
+        self._first_line = False
+        Console(soft_wrap=True).print(
+          Text.assemble("\n", ("[lota]", "bold cyan"), f" {lines}"),
+        )
+      else:
+        print(lines, flush=True)
+
+    app = get_app_session().app
+    if app is not None:
+      app.invalidate()
+
+
+  def finish(self) -> None:
+    """将最后一行写入终端历史，并为下一条回复重置标签。"""
+    if self.active:
+      self.write("\n\n")
+      self._first_line = True
+
+
 def collect_terminal(
   messages: Queue[InputMessage],
   stop: Event,
   on_escape: Callable[[], None],
+  stream: ReplyStream,
 ) -> None:
   """在后台维护输入框，使模型处理期间仍能接收输入。
 
@@ -33,6 +94,7 @@ def collect_terminal(
       messages: 各输入来源共用的消息队列。
       stop: 服务停止事件。
       on_escape: 在终端线程中执行的 Esc 回调。
+      stream: 由主线程更新的流式回复。
   """
   bindings = KeyBindings()
 
@@ -52,6 +114,16 @@ def collect_terminal(
     style=Style.from_dict({"prompt": f"bold ansi{INPUT_COLOR}"}),
   )
   session.app.ttimeoutlen = session.app.timeoutlen = 0.1  # 区分 Esc 与组合键。
+
+  preview = Window(
+    FormattedTextControl(stream.preview, show_cursor=False),
+    wrap_lines=True, dont_extend_height=True,
+  )
+  visible = Condition(lambda: bool(stream.preview())) & ~is_done
+  layout = session.app.layout
+  layout.container = HSplit([
+    ConditionalContainer(preview, visible), layout.container,
+  ])
 
   async def exit_when_stopped() -> None:
     """服务退出时结束等待，交还终端控制权。"""
@@ -92,18 +164,6 @@ def print_input(label: str, text: str) -> None:
   Console(soft_wrap=True).print(
     Text.assemble((label, f"bold {INPUT_COLOR}"), f" {text}"),
   )
-
-
-def print_chunk(text: str, *, first: bool) -> None:
-  """立即显示主模型的文字片段，只在开头打印一次标签。
-
-  Args:
-      text: 本次新增的回复文字。
-      first: 是否为本条回复的首段。
-  """
-  if first:
-    Console(soft_wrap=True).print(Text("\n[lota] ", style="bold cyan"), end="")
-  print(text, end="", flush=True)
 
 
 def print_reply(reply: str, *, label_color: str = "cyan") -> None:

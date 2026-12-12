@@ -64,15 +64,20 @@ def _missing_tool_results(messages: list[BaseMessage]) -> list[ToolMessage]:
   return []
 
 
-def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
+def build_run_turn(
+  agent: CompiledStateGraph, stream: terminal.ReplyStream | None = None,
+) -> RunTurn:
   """创建逐段显示回复并保留对话历史的回合函数。
 
   Args:
       agent: 支持异步调用的 Agent。
+      stream: 与输入框共享的显示区域；不传时只输出完整行。
 
   Returns:
       返回最终回复的协程函数，调用方须逐轮等待。
   """
+  if stream is None:
+    stream = terminal.ReplyStream()
   history: list[BaseMessage] = []
 
   async def run_turn(query: str) -> str:
@@ -80,7 +85,6 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
     nonlocal history
     messages = [*history, HumanMessage(content=query)]
     timeout = asyncio.timeout(TURN_TIMEOUT_SECONDS)
-    streaming = False
     try:
       async with timeout:
         async for mode, data in agent.astream(
@@ -89,9 +93,8 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
           if mode == "values":
             messages = data["messages"]
             last = messages[-1]
-            if streaming and isinstance(last, AIMessage) and last.tool_calls:
-              print("\n", flush=True)
-              streaming = False
+            if isinstance(last, AIMessage) and last.tool_calls:
+              stream.finish()
             continue
 
           chunk, metadata = data
@@ -100,8 +103,7 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
             and isinstance(chunk, AIMessageChunk)
             and chunk.text
           ):
-            terminal.print_chunk(chunk.text, first=not streaming)
-            streaming = True
+            stream.write(chunk.text)
     except TimeoutError:
       if not timeout.expired():
         raise
@@ -112,11 +114,10 @@ def build_run_turn(agent: CompiledStateGraph) -> RunTurn:
     else:
       history = messages
       reply = history[-1].text
-      if streaming:
+      if stream.active:
         return reply
     finally:
-      if streaming:
-        print("\n", flush=True)
+      stream.finish()
 
     if reply.strip():
       terminal.print_reply(reply)
@@ -171,7 +172,8 @@ async def _serve(*, web_password: str | None) -> None:
     model = build_model()
     mcp_tools = await load_tools(workspace.WORKDIR / "mcp.json", sessions)
     agent = build_agent(model, scheduler, mcp_tools)
-    invoke_agent = build_run_turn(agent)
+    stream = terminal.ReplyStream()
+    invoke_agent = build_run_turn(agent, stream)
     loop = asyncio.get_running_loop()
     active_turn: asyncio.Task[str] | None = None
 
@@ -194,7 +196,10 @@ async def _serve(*, web_password: str | None) -> None:
     workers = [
       Thread(
         target=terminal.collect_terminal,
-        args=(messages, stop, lambda: loop.call_soon_threadsafe(cancel_turn)),
+        args=(
+          messages, stop,
+          lambda: loop.call_soon_threadsafe(cancel_turn), stream,
+        ),
         daemon=True,
       ),
       Thread(
