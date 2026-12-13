@@ -11,6 +11,7 @@ from time import monotonic
 from uuid import uuid4
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from uvicorn import Config, Server
 from lota.messages import (
   MAX_MESSAGE_BYTES, TIMEOUT_SECONDS, MsgType, InputMessage,
@@ -50,6 +51,8 @@ def build_web_app(
   tokens: dict[str, float] = {}
   replies: dict[str, Future[str | None]] = {}
   app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+  app.mount("/art", StaticFiles(directory=assets / "art"))
 
   def is_logged_in(request: Request) -> bool:
     """检查 Cookie 是否对应尚未到期的会话。"""

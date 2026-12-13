@@ -2,170 +2,377 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f1f9">
-  <title>给 Lota 发消息</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1,
+    viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#101638">
+  <title>Lota · 私人 AI 助手</title>
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
   <style>
     :root {
-      color-scheme: light;
-      font: 16px/1.55 system-ui, sans-serif;
-      color: #29233a;
-      background: #f5f1f9;
-      --accent: #64439a;
-      --muted: #655d72;
-      --border: #e7deee;
+      color-scheme: dark;
+      font: 16px/1.6 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #fafaff;
+      background: #101638;
+      --screen: 100dvh;
+      --muted: #d1d4ed;
+      --line: 1px solid #e2e5ff36;
+      --accent: linear-gradient(110deg, #ded6ff, #b9caff);
+      --gutter: max(18px, (100% - 780px) / 2);
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body, p, h1, h2 { margin: 0; }
     body {
-      margin: 0;
-      background: radial-gradient(ellipse at top, #e8dcfa, transparent 58%);
+      position: relative;
+      display: grid;
+      height: var(--screen);
+      isolation: isolate;
     }
-    main {
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      background: url('art/lake.webp') center / cover no-repeat;
+    }
+    @media (max-aspect-ratio: 9/10) {
+      body::before {
+        background-image: url('art/lake-tall.webp');
+        background-position: center 12%;
+      }
+    }
+    input, textarea, button {
+      border: 0;
+      background: none;
+      font: inherit;
+      color: inherit;
+      padding: 0;
+    }
+    input, textarea { width: 100%; min-width: 0; outline: none; }
+    ::placeholder { color: #bec3df; opacity: 1; }
+    button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: filter .18s, transform .18s;
+    }
+    button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+    button:disabled { opacity: .65; cursor: wait; }
+    button:active:not(:disabled) { transform: scale(.97); }
+    @media (hover: hover) {
+      button:hover:not(:disabled) { filter: brightness(1.1); }
+    }
+    button[type="submit"] {
+      color: #1b214b;
+      background: var(--accent);
+      font-weight: 650;
+      box-shadow: inset 0 1px #ffffff70, 0 4px 24px #8996ff30;
+    }
+    svg {
+      width: 20px;
+      height: 20px;
+      flex: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+    .mark {
+      width: 80px;
+      height: 80px;
+      stroke: none;
+      filter: drop-shadow(0 0 16px #afa4ff85);
+    }
+    .note {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .note svg { width: 16px; height: 16px; }
+    .glass {
+      border: var(--line);
+      border-top-color: #ffffff59;
+      box-shadow: inset 0 1px 2px #ffffff0c, 0 20px 70px #04082550;
+      background: linear-gradient(145deg, #242951b8, #101738d9);
+      -webkit-backdrop-filter: blur(28px);
+      backdrop-filter: blur(28px);
+    }
+    #login {
+      margin: auto;
+      width: min(414px, 100% - 36px);
+      padding: 39px 40px 34px;
+      border-radius: 30px;
+      text-align: center;
+    }
+    #login .mark { display: block; margin: 0 auto 6px; }
+    h1 { font: 600 42px/1.2 system-ui, sans-serif; letter-spacing: -2px; }
+    .subtitle {
+      margin: 7px 0 32px;
+      font-size: 15px;
+      letter-spacing: .06em;
+      color: var(--muted);
+    }
+    .field, .composer {
+      display: flex;
+      gap: 12px;
+      transition: border-color .2s, box-shadow .2s;
+    }
+    .field {
+      height: 54px;
+      padding-left: 16px;
+      align-items: center;
+      background: #0d123561;
+      color: var(--muted);
+      border: var(--line);
+      border-radius: 15px;
+    }
+    .field:focus-within, .composer:focus-within {
+      border-color: #c6c7ffcf;
+      box-shadow: 0 0 0 3px #bcb6ff24, 0 10px 36px #060c321a;
+    }
+    #password { height: 100%; color: white; }
+    #reveal { height: 100%; width: 50px; flex: none; }
+    #reveal[aria-pressed="false"] .slash { display: none; }
+    #unlock {
+      width: 100%;
+      height: 52px;
+      margin-top: 16px;
+      border-radius: 15px;
+      gap: 10px;
+    }
+    #login .note { margin-top: 24px; }
+    #login-status:not(:empty) {
+      color: #ffcedc;
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    #room {
       display: grid;
       grid-template-rows: auto minmax(0, 1fr) auto;
-      width: 100%;
-      max-width: 42rem;
-      height: 100dvh;
-      margin: auto;
-      background: #fffdfd;
+      grid-template-columns: minmax(0, 1fr);
+      height: 100%;
+      min-height: 0;
+      background: #080e2c80;
     }
-    header, form { padding: 1rem; }
     header {
       display: flex;
       align-items: center;
-      gap: .8rem;
-      border-bottom: 1px solid var(--border);
+      padding: max(18px, env(safe-area-inset-top)) 4vw 18px;
+      gap: 9px;
+      background: linear-gradient(#080e2c80, transparent);
     }
-    .avatar {
-      display: grid;
-      place-items: center;
-      width: 2.8rem;
-      height: 2.8rem;
-      border-radius: 1rem;
-      background: var(--accent);
-      color: white;
-      font-size: 1.3rem;
+    header .mark { width: 38px; height: 38px; }
+    header strong { font-size: 24px; font-weight: 600; letter-spacing: -1px; }
+    header .note { margin-left: auto; }
+    #room.empty {
+      grid-template-rows: auto 1fr auto 1.2fr;
+      background: linear-gradient(#080e2c33, #10163859 48%, #080e2c1a);
     }
-    h1 { margin: 0; font-size: 1.15rem; }
-    .subtitle, .status { margin: 0; color: var(--muted); font-size: .85rem; }
-    .chat {
-      overflow: auto;
-      display: flex;
-      flex-direction: column;
-      gap: .8rem;
-      padding: 1rem;
+    #welcome {
+      align-self: end;
+      text-align: center;
+      padding: 0 16px 8px;
+      text-shadow: 0 2px 22px #101638a8;
+    }
+    #welcome h2 {
+      font-size: clamp(27px, 4vw, 38px);
+      letter-spacing: -.03em;
+      font-weight: 580;
+    }
+    #welcome p { margin-top: 4px; color: #f2f1ff; }
+    #room:not(.empty) #welcome, .empty #chat { display: none; }
+    #chat {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 12px var(--gutter);
+      scrollbar-width: thin;
+      scrollbar-color: #d4d8ff55 transparent;
     }
     .bubble {
-      align-self: flex-start;
-      max-width: 90%;
-      margin: 0;
-      padding: .65rem .9rem;
-      border-radius: 1rem 1rem 1rem .25rem;
-      background: #f2ecf8;
+      width: fit-content;
+      max-width: 88%;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
+      line-height: 1.75;
+      padding: 12px 18px;
+      border-radius: 20px 20px 20px 5px;
+      border: 1px solid #ffffff1c;
+      background: #181f43ed;
+      box-shadow: 0 4px 18px #060c321a;
     }
-    .bubble.you {
-      align-self: flex-end;
-      border-radius: 1rem 1rem .25rem 1rem;
+    .you {
+      margin: 24px 0 18px auto;
+      border-radius: 20px 20px 5px;
       background: var(--accent);
-      color: white;
+      color: #161d42;
     }
-    form {
-      padding-bottom: max(1rem, env(safe-area-inset-bottom));
-      border-top: 1px solid var(--border);
+    .reply { display: flex; gap: 10px; align-items: flex-start; }
+    .reply .mark { width: 34px; height: 34px; margin-top: 7px; }
+    #form {
+      padding: 0 var(--gutter) max(32px, env(safe-area-inset-bottom));
     }
-    .status { min-height: 1.4em; margin-bottom: .5rem; }
+    #status {
+      min-height: 28px;
+      color: #f4f5ff;
+      font-size: 14px;
+      text-align: center;
+      text-shadow: 0 1px 5px #090d27;
+    }
     .composer {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
       align-items: end;
-      gap: .6rem;
+      padding: 11px 12px 11px 22px;
+      border-radius: 26px;
     }
-    textarea, input, button { font: inherit; border-radius: .8rem; }
-    textarea, input {
-      width: 100%;
-      min-height: 3rem;
-      max-height: 30dvh;
-      padding: .65rem .75rem;
-      border: 1px solid #bdb0cc;
-      background: #fff;
-      color: inherit;
+    #prompt {
+      padding-block: 9px;
+      line-height: 26px;
+      max-height: min(calc(var(--screen) / 4), 200px);
+      resize: none;
+      scrollbar-width: thin;
     }
-    textarea { resize: vertical; }
-    [hidden] { display: none; }
-    button {
-      min-height: 3rem;
-      padding: .65rem 1rem;
-      border: 0;
-      background: var(--accent);
-      color: white;
-      font-weight: 650;
-      cursor: pointer;
+    #send { width: 44px; height: 44px; flex: none; border-radius: 50%; }
+    #send svg { width: 24px; height: 24px; stroke-width: 2; }
+    @media (max-width: 540px) {
+      #login { padding: 30px 24px 26px; border-radius: 26px; }
+      .mark { width: 68px; height: 68px; }
+      h1 { font-size: 36px; }
+      .subtitle { margin-bottom: 26px; }
+      header { padding-bottom: 12px; }
+      .composer { padding: 8px 8px 8px 16px; border-radius: 23px; }
+      #form { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+      .reply { gap: 6px; }
+      .reply .mark { width: 26px; height: 26px; }
+      .bubble { padding: 10px 14px; }
     }
-    button:disabled { opacity: .6; cursor: wait; }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    @media (min-width: 45rem) {
-      main {
-        height: calc(100dvh - 4rem);
-        margin: 2rem auto;
-        border-radius: 1.5rem;
-        overflow: hidden;
-        box-shadow: 0 1rem 3rem #422b6120;
-      }
-      header, .chat, form { padding-inline: 1.5rem; }
+    @media (max-height: 520px) {
+      #login { padding-block: 16px; }
+      #login .mark, #welcome .mark, #welcome p { display: none; }
+      .subtitle, #login .note { margin: 8px 0; }
+      header { padding-block: 4px; background: #101638da; }
+      #form { padding-bottom: 10px; }
+      #welcome { padding: 0; }
+      #welcome h2 { font-size: 22px; }
     }
   </style>
 </head>
 <body data-authenticated="false">
-  <main>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="light" x1="0" y1="0" x2=".8" y2="1">
+        <stop stop-color="#fff"/>
+        <stop offset=".48" stop-color="#ece5ff"/>
+        <stop offset="1" stop-color="#94aaff"/>
+      </linearGradient>
+      <symbol id="star" viewBox="0 0 80 80">
+        <path fill="url(#light)" d="M39 4C44 29 47 33 67 39
+          46 43 44 48 39 74C34 49 31 44 11 39C31 34 35 29 39 4Z"/>
+        <path fill="#b4a6ff" d="M39 39 39 74Q36 51 28 46Z"/>
+        <path fill="#f8f5ff" d="M39 4V39L11 39C31 34 35 29 39 4Z"/>
+        <path stroke="#e1dbff" stroke-width="1.5" d="M22 37
+          C-16 66 20 63 47 45S84 12 52 25"/>
+        <path fill="#fff2d9" d="M61 5Q62 14 70 15Q62 16 61 25
+          Q60 16 52 15Q60 14 61 5M16 19L17 23L21 24L17 25L16 29
+          L15 25L11 24L15 23Z"/>
+      </symbol>
+    </defs>
+  </svg>
+  <form id="login" class="glass" method="post">
+    <svg class="mark" aria-hidden="true"><use href="#star"/></svg>
+    <h1>Lota</h1>
+    <p class="subtitle">你的私人 AI 助手</p>
+    <div class="field">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="10" width="16" height="12" rx="3"/>
+        <path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/>
+      </svg>
+      <input id="password" type="password" autocomplete="current-password"
+        aria-label="访问密码" placeholder="请输入访问密码" required>
+      <button id="reveal" type="button" aria-label="显示密码"
+        aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/>
+          <circle cx="12" cy="12" r="3"/>
+          <path class="slash" d="M3 3 21 21"/>
+        </svg>
+      </button>
+    </div>
+    <p id="login-status" role="status"></p>
+    <button id="unlock" type="submit">进入聊天
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 12h16m-6-6 6 6-6 6"/>
+      </svg>
+    </button>
+    <p class="note">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8.5 12l2.5 2.5 5-5"/>
+      </svg>
+      此浏览器将保持登录 7 天
+    </p>
+  </form>
+  <main id="room" class="empty" hidden>
     <header>
-      <span class="avatar" aria-hidden="true">✦</span>
-      <div>
-        <h1>Lota</h1>
-        <p class="subtitle">你电脑上的小秘书</p>
-      </div>
+      <svg class="mark" aria-hidden="true"><use href="#star"/></svg>
+      <strong>Lota</strong>
+      <span class="note">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="14" rx="3"/>
+          <path d="M12 17v4m-4 0h8M9 10l2 2 4-4"/>
+        </svg>
+        <span id="storage">对话保存在此浏览器</span>
+      </span>
     </header>
-    <form id="login" method="post">
-      <p id="login-status" class="status" role="status"></p>
-      <label for="password">输入 Lota 网页密码</label>
-      <div class="composer">
-        <input id="password" type="password" autocomplete="current-password"
-          required>
-        <button id="unlock" type="submit">进入聊天</button>
-      </div>
-    </form>
-    <section id="chat" class="chat" role="log" aria-label="聊天消息" hidden>
-      <p class="bubble">你好呀，我是 Lota。今天想让我帮你做什么？</p>
+    <section id="welcome">
+      <svg class="mark" aria-hidden="true"><use href="#star"/></svg>
+      <h2>你好，我是 Lota</h2>
+      <p>今天想让我帮你做什么？</p>
     </section>
-    <form id="form" hidden>
-      <p id="status" class="status" role="status"></p>
-      <div class="composer">
+    <section id="chat" role="log" aria-label="聊天消息"></section>
+    <form id="form">
+      <p id="status" role="status"></p>
+      <div class="composer glass">
         <textarea id="prompt" rows="1" aria-label="给 Lota 发消息"
           placeholder="给 Lota 发消息…" required></textarea>
-        <button id="send" type="submit">发送</button>
+        <button id="send" type="submit" aria-label="发送">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20V4m-7 7 7-7 7 7"/>
+          </svg>
+        </button>
       </div>
     </form>
   </main>
   <script>
     const login = document.querySelector('#login');
     const password = document.querySelector('#password');
+    const reveal = document.querySelector('#reveal');
     const unlock = document.querySelector('#unlock');
     const login_status = document.querySelector('#login-status');
+    const room = document.querySelector('#room');
     const chat = document.querySelector('#chat');
     const form = document.querySelector('#form');
     const prompt = document.querySelector('#prompt');
     const send = document.querySelector('#send');
     const status = document.querySelector('#status');
-    function show_chat() {
-      login.hidden = true;
-      chat.hidden = false;
-      form.hidden = false;
-      prompt.focus();
-    }
+    const storage = document.querySelector('#storage');
+    const HISTORY_PREFIX = 'lota.turn.';
+    const desktop = matchMedia('(pointer: fine)');
 
-    if (document.body.dataset.authenticated === 'true') show_chat();
+    window.visualViewport?.addEventListener('resize', () => {
+      const {height, scale} = window.visualViewport;
+      if (scale !== 1) return;
+      document.body.style.setProperty('--screen', `${height}px`);
+    });
+
+    reveal.addEventListener('click', () => {
+      const visible = password.type === 'password';
+      password.type = visible ? 'text' : 'password';
+      reveal.setAttribute('aria-pressed', String(visible));
+    });
 
     login.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -180,7 +387,7 @@
           body: JSON.stringify({password: password.value}),
         });
         if (response.status === 401) {
-          login_status.textContent = '密码不正确。';
+          login_status.textContent = '密码不正确，请重新输入。';
           return;
         }
         if (!response.ok) throw new Error();
@@ -193,19 +400,103 @@
       }
     });
 
+    function save_turn(turn) {
+      try {
+        localStorage.setItem(HISTORY_PREFIX + turn.id, JSON.stringify(turn));
+      } catch {
+        storage.textContent = '无法保存本地对话';
+      }
+    }
+
+    function load_turns() {
+      const turns = [];
+      try {
+        for (const key of Object.keys(localStorage)) {
+          if (!key.startsWith(HISTORY_PREFIX)) continue;
+          const turn = JSON.parse(localStorage.getItem(key));
+          if (turn && key === HISTORY_PREFIX + turn.id) turns.push(turn);
+        }
+      } catch {
+        storage.textContent = '无法读取部分对话';
+      }
+      return turns.sort((a, b) => a.time - b.time);
+    }
+
+    function add_turn(turn) {
+      room.classList.remove('empty');
+      const user = document.createElement('p');
+      user.className = 'bubble you';
+      user.textContent = turn.text;
+      const reply = document.createElement('div');
+      reply.className = 'reply';
+      const bubble = document.createElement('p');
+      bubble.className = 'bubble';
+      bubble.textContent = turn.reply ?? '正在思考…';
+      reply.append(room.querySelector('.mark').cloneNode(true), bubble);
+      chat.append(user, reply);
+      return bubble;
+    }
+
+    async function show_chat() {
+      login.hidden = true;
+      room.hidden = false;
+      const pending = [];
+      for (const turn of load_turns()) {
+        const bubble = add_turn(turn);
+        if (turn.reply === undefined) pending.push([turn, bubble]);
+      }
+      chat.scrollTop = chat.scrollHeight;
+      if (desktop.matches) prompt.focus();
+      if (pending.length) {
+        send.disabled = true;
+        await Promise.all(pending.map(([turn, el]) => wait_reply(turn, el)));
+        send.disabled = false;
+      }
+    }
+
     async function chat_fetch(path, options = {}) {
       const response = await fetch(path, options);
       if (response.status === 401) window.location.reload();
       return response;
     }
 
-    function add_bubble(text, from_user = false) {
-      const bubble = document.createElement('p');
-      bubble.className = from_user ? 'bubble you' : 'bubble';
-      bubble.textContent = text;
-      chat.append(bubble);
-      chat.scrollTop = chat.scrollHeight;
+    async function wait_reply(turn, bubble) {
+      const id = encodeURIComponent(turn.id);
+      try {
+        while (true) {
+          const result = await chat_fetch(`/messages/${id}`);
+          const data = await result.json();
+          if (result.status === 401) return;
+          if (!result.ok || data.status === 'error') {
+            turn.reply = data.detail || '暂时无法获取回复。';
+          } else if (data.status === 'done') {
+            turn.reply = data.reply.trim() ? data.reply : '这次没有文字回复。';
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            continue;
+          }
+          save_turn(turn);
+          const gap = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+          bubble.textContent = turn.reply;
+          if (gap < 32) bubble.scrollIntoView({block: 'nearest'});
+          return;
+        }
+      } catch {
+        bubble.textContent = '连接中断，请刷新页面继续获取回复。';
+      }
     }
+
+    function resize_prompt() {
+      prompt.style.height = 'auto';
+      prompt.style.height = `${prompt.scrollHeight}px`;
+    }
+    prompt.addEventListener('input', resize_prompt);
+    prompt.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.shiftKey || !desktop.matches
+          || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      form.requestSubmit();
+    });
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -215,7 +506,6 @@
       send.disabled = true;
       prompt.readOnly = true;
       status.textContent = '正在发送…';
-      let accepted = false;
       try {
         const response = await chat_fetch('/messages', {
           method: 'POST',
@@ -223,40 +513,28 @@
           body: JSON.stringify({text}),
         });
         const receipt = await response.json();
-        if (!response.ok) throw new Error(receipt.detail);
-
-        accepted = true;
-        add_bubble(text, true);
+        if (!response.ok) {
+          status.textContent = receipt.detail;
+          return;
+        }
+        const turn = {id: receipt.request_id, time: Date.now(), text};
+        save_turn(turn);
+        status.textContent = '';
         prompt.value = '';
         prompt.readOnly = false;
-        status.textContent = '已送达，正在等电脑回复…';
-
-        while (true) {
-          const result = await chat_fetch(`/messages/${receipt.request_id}`);
-          const data = await result.json();
-          if (!result.ok || data.status === 'error') {
-            throw new Error(data.detail);
-          }
-          if (data.status === 'done') {
-            add_bubble(data.reply.trim() ? data.reply : '这次没有文字回复。');
-            status.textContent = '';
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-      } catch (error) {
-        if (error instanceof TypeError || error instanceof SyntaxError) {
-          status.textContent = accepted
-            ? '暂时拿不到回复，消息可能仍在电脑上处理。'
-            : '未收到发送确认，请检查电脑和网络。';
-        } else {
-          status.textContent = error.message;
-        }
+        resize_prompt();
+        const bubble = add_turn(turn);
+        chat.scrollTop = chat.scrollHeight;
+        await wait_reply(turn, bubble);
+      } catch {
+        status.textContent = '未收到发送确认，请检查电脑和网络。';
       } finally {
-        send.disabled = false;
         prompt.readOnly = false;
+        send.disabled = false;
       }
     });
+
+    if (document.body.dataset.authenticated === 'true') show_chat();
   </script>
 </body>
 </html>

@@ -32,7 +32,7 @@ web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 include = ["lota", "lota.*"]
 
 [tool.setuptools.package-data]
-lota = ["res/chat.html", "res/favicon.png"]
+lota = ["res/chat.html", "res/favicon.png", "res/art/*.webp"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
