@@ -119,7 +119,9 @@ def build_run_turn(
     finally:
       stream.finish()
 
-    if reply.strip():
+    if reply.startswith("Model call limits exceeded:"):
+      terminal.print_reply(reply, label_color="red")
+    elif reply.strip():
       terminal.print_reply(reply)
     return reply
 
