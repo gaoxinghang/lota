@@ -13,6 +13,7 @@ dist/
 ##################################################
 /.task_outputs/
 /.playwright-mcp/
+/skills/
 /.transcripts/
 /.memory/
 /.memory-stage-*/

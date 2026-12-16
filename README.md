@@ -67,8 +67,8 @@ TCP `8765` 端口，其他设备无法直接访问。HTTP 不加密密码和对�
   联网搜索需在 `.env` 填写 [Tavily](https://app.tavily.com/) 提供的 `TAVILY_API_KEY`，
   然后重启 Lota。
 - **技能**：把用法说明放在 `skills/<名称>/SKILL.md`，在 YAML 头部填写 `name` 和
-  `description`，然后重启 Lota。参考[代码审查技能](skills/code-review/SKILL.md)，
-  可以直接说「请先加载 code-review 技能，再审查当前改动」。
+  `description`，然后重启 Lota。要启用[代码审查示例](skills.example/code-review/SKILL.md)，
+  先将 `skills.example/code-review/` 复制到 `skills/`，再重启 Lota。
 - **长期记忆**：Lota 会尝试从对话中提取长期偏好，保存在当前目录的 `.memory/`，
   后续对话可能会用到。重启后不会恢复完整聊天记录。
 
